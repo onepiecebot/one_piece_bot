@@ -56,7 +56,7 @@ const DUELO_TIMEOUT_MS = 2 * 60 * 1000;
 // porque no son canales de streamer. Se agregan acá a medida que suman.
 const CANALES_CON_LURK = ['lenno_ap', 'pepeecr'];
 const LURK_MICRO_COOLDOWN_MS = 2 * 60 * 1000;
-const LURK_LIVE_MINIMO_2H = 120;
+const LURK_LIVE_MINIMO = 90; // 1.5h: umbral mínimo para contar "día con stream"
 
 const NPC_VENTANA_MINUTOS = 10;
 
@@ -378,6 +378,26 @@ function pasaFiltroEpisodio(fruta, filtro) {
     if (isNaN(limite)) return true;
     return fruta.episodio_anime !== null && fruta.episodio_anime !== undefined && fruta.episodio_anime <= limite;
 }
+// Devuelve el filtro más restrictivo entre varios (para el avistamiento NPC).
+// manga/null = permisivo. anime = requiere que exista episodio_anime.
+// número = requiere episodio_anime <= N (más bajo = más restrictivo).
+function calcularFiltroMasRestrictivo(filtros) {
+    let minimoNum = null;
+    let tieneAnime = false;
+    for (const f of filtros) {
+        if (!f) continue;
+        if (f === 'manga') continue;
+        if (f === 'anime') { tieneAnime = true; continue; }
+        const n = parseInt(f);
+        if (!isNaN(n)) {
+            if (minimoNum === null || n < minimoNum) minimoNum = n;
+        }
+    }
+    if (minimoNum !== null) return minimoNum;
+    if (tieneAnime) return 'anime';
+    return 'manga';
+}
+
 function getCalaverasPorProb(prob) {
     if (prob > 0.78) return '💀';
     if (prob > 0.60) return '💀💀';
@@ -2134,17 +2154,15 @@ async function lurkChequeoPeriodico() {
 
         // 3. Actualizar live_minutos de canales
         const canales = await getCanales();
-        let huboStreamHoy = false;
         for (const c of canales) {
             if (!c.bot_activo) continue;
             const live = await checkLiveHelix(c.canal);
             if (!live) continue;
-            huboStreamHoy = true;
             let liveMin = c.live_minutos_hoy || 0;
             if (c.ultimo_dia_live !== hoy) liveMin = 0;
             liveMin += 10;
             const updateC = { live_minutos_hoy: liveMin, ultimo_dia_live: hoy };
-            if (liveMin >= LURK_LIVE_MINIMO_2H && c.dia_contado_2h !== hoy) {
+            if (liveMin >= LURK_LIVE_MINIMO && c.dia_contado_2h !== hoy) {
                 updateC.dia_contado_2h = hoy;
                 console.log('📺 Día con stream contado: ' + c.canal + ' → ' + hoy);
             }
@@ -2152,7 +2170,12 @@ async function lurkChequeoPeriodico() {
         }
 
         // 4. Registrar el día en el historial de días con stream
-        if (huboStreamHoy) {
+        // SOLO si algún canal alcanzó el umbral (dia_contado_2h = hoy).
+        // Un stream corto (<1.5h) ya NO rompe rachas.
+        const { data: canalesConUmbral } = await supabase.from('canales')
+            .select('canal').eq('dia_contado_2h', hoy).limit(1);
+        const huboDiaConStream = canalesConUmbral && canalesConUmbral.length > 0;
+        if (huboDiaConStream) {
             const { data: ds } = await supabase.from('bot_config')
                 .select('valor').eq('clave', 'dias_con_stream').maybeSingle();
             let dias = [];
@@ -2161,7 +2184,6 @@ async function lurkChequeoPeriodico() {
             }
             if (!dias.includes(hoy)) {
                 dias.push(hoy);
-                // Recortar a los últimos 30 días
                 dias.sort();
                 if (dias.length > 30) dias = dias.slice(-30);
                 await supabase.from('bot_config').upsert({ clave: 'dias_con_stream', valor: JSON.stringify(dias) });
@@ -2220,17 +2242,31 @@ async function anunciarNpc() {
     // Verificar si hay al menos un canal live antes de anunciar
     const canalesCheck = await getCanales();
     let hayAlgunLive = false;
+    const filtrosLive = [];
     for (const c of canalesCheck) {
-        if (c.bot_activo && await checkLiveHelix(c.canal)) { hayAlgunLive = true; break; }
+        if (!c.bot_activo) continue;
+        const live = await checkLiveHelix(c.canal);
+        if (!live) continue;
+        hayAlgunLive = true;
+        filtrosLive.push(c.episodio_filtro);
     }
     if (!hayAlgunLive) return; // Nadie en vivo, no anunciar ni gastar NPC
 
-    const { data: todos } = await supabase.from('npcs').select('nombre');
+    // Filtro global = el más restrictivo entre los canales en vivo
+    const filtroGlobal = calcularFiltroMasRestrictivo(filtrosLive);
+
+    const { data: todos } = await supabase.from('npcs').select('nombre, episodio_anime');
     if (!todos || todos.length === 0) return;
-    const disponibles = todos.filter(n =>
-        !npcUsadosCiclo.includes(n.nombre) && !NPCS_EXCLUIDOS_AVISTAMIENTO.includes(n.nombre)
-    );
-    if (disponibles.length === 0) return;
+    const disponibles = todos.filter(n => {
+        if (npcUsadosCiclo.includes(n.nombre)) return false;
+        if (NPCS_EXCLUIDOS_AVISTAMIENTO.includes(n.nombre)) return false;
+        if (!pasaFiltroEpisodio({ episodio_anime: n.episodio_anime }, filtroGlobal)) return false;
+        return true;
+    });
+    if (disponibles.length === 0) {
+        console.log('👁️ NPC: no hay candidatos con filtro global ' + filtroGlobal + ' (todos usados o fuera de rango)');
+        return;
+    }
     const elegido = disponibles[Math.floor(Math.random() * disponibles.length)];
     npcActual = elegido.nombre;
     npcUsadosCiclo.push(npcActual);
@@ -2277,11 +2313,7 @@ async function procesarPersonaje(username, nombreIngresado, fromUserId, esChat, 
             await sendWhisper(fromUserId, msgLargo);
             return;
         }
-        const user = await getUsuario(username);
-        if (user && user.ha_susurrado && fromUserId) {
-            const ok = await sendWhisper(fromUserId, msgLargo, true);
-            if (ok) return;
-        }
+        // Si viene de chat, siempre mensaje corto en chat (sin intentar susurro)
         if (chatChannel) client.say(chatChannel, '@' + username + ' ' + msgCorto);
     };
 
