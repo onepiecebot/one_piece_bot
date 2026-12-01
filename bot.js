@@ -21,6 +21,159 @@ const {
 } = db;
 
 // ============================================
+// TOKENS — CIFRADO Y PERSISTENCIA (app_meta)
+// ============================================
+const crypto = require('crypto');
+
+const TOKEN_ENC_KEY = process.env.TOKEN_ENC_KEY;
+if (!TOKEN_ENC_KEY || TOKEN_ENC_KEY.length !== 64) {
+    throw new Error('TOKEN_ENC_KEY inválida o faltante (debe ser 64 hex chars = 32 bytes)');
+}
+const TOKEN_ENC_KEY_BUF = Buffer.from(TOKEN_ENC_KEY, 'hex');
+
+function cifrar(texto) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', TOKEN_ENC_KEY_BUF, iv);
+    const enc = Buffer.concat([cipher.update(texto, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return iv.toString('hex') + ':' + tag.toString('hex') + ':' + enc.toString('hex');
+}
+
+function descifrar(blob) {
+    const partes = blob.split(':');
+    if (partes.length !== 3) throw new Error('Blob cifrado malformado');
+    const iv = Buffer.from(partes[0], 'hex');
+    const tag = Buffer.from(partes[1], 'hex');
+    const enc = Buffer.from(partes[2], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', TOKEN_ENC_KEY_BUF, iv);
+    decipher.setAuthTag(tag);
+    const dec = Buffer.concat([decipher.update(enc), decipher.final()]);
+    return dec.toString('utf8');
+}
+
+let tokensActuales = null; // { access_token, refresh_token, expires_at }
+
+async function guardarTokens(tokens) {
+    const blob = cifrar(JSON.stringify(tokens));
+    const { error } = await supabase.from('app_meta').upsert({
+        id: 'main',
+        enc_data: blob,
+        updated_at: new Date().toISOString()
+    });
+    if (error) throw new Error('Error guardando tokens en app_meta: ' + error.message);
+}
+
+async function cargarTokensDeDB() {
+    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'main').maybeSingle();
+    if (error) { console.error('Error leyendo app_meta:', error.message); return null; }
+    if (!data || !data.enc_data) return null;
+    try {
+        return JSON.parse(descifrar(data.enc_data));
+    } catch (e) {
+        console.error('❌ Error descifrando app_meta:', e.message);
+        return null;
+    }
+}
+
+async function refrescarToken(refreshTokenActual) {
+    const clientId = process.env.OPD_CLIENT_ID;
+    const clientSecret = process.env.OPD_CLIENT_SECRET;
+    if (!clientId || !clientSecret) throw new Error('Faltan OPD_CLIENT_ID / OPD_CLIENT_SECRET');
+
+    const params = new URLSearchParams();
+    params.append('client_id', clientId);
+    params.append('client_secret', clientSecret);
+    params.append('grant_type', 'refresh_token');
+    params.append('refresh_token', refreshTokenActual);
+    const body = params.toString();
+
+    const resp = await new Promise((resolve, reject) => {
+        const req = https.request({
+            hostname: 'id.twitch.tv', port: 443, path: '/oauth2/token', method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }
+        }, (res) => {
+            let data = '';
+            res.on('data', c => data += c);
+            res.on('end', () => resolve({ status: res.statusCode, body: data }));
+        });
+        req.on('error', reject);
+        req.write(body);
+        req.end();
+    });
+
+    if (resp.status !== 200) throw new Error('Refresh HTTP ' + resp.status + ': ' + resp.body.substring(0, 200));
+    const parsed = JSON.parse(resp.body);
+    if (!parsed.access_token) throw new Error('Refresh sin access_token');
+
+    const tokens = {
+        access_token: parsed.access_token,
+        refresh_token: parsed.refresh_token || refreshTokenActual,
+        expires_at: Date.now() + (parsed.expires_in * 1000)
+    };
+
+    // Guardar ANTES de devolver. Si falla, loguear crítico pero seguir con memoria.
+    try {
+        await guardarTokens(tokens);
+        console.log('💾 Tokens guardados en app_meta. Expira en ' + Math.floor(parsed.expires_in / 86400) + ' días.');
+    } catch (e) {
+        console.error('❌ CRÍTICO: refresh OK pero no se pudo guardar en app_meta:', e.message);
+    }
+
+    return tokens;
+}
+
+async function inicializarTokens() {
+    console.log('🔑 Inicializando tokens...');
+    let tokens = await cargarTokensDeDB();
+
+    if (tokens) {
+        const restanteMs = tokens.expires_at - Date.now();
+        console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 86400000).toFixed(1) + ' días.');
+        if (restanteMs <= 24 * 3600 * 1000) {
+            console.log('⏳ Token con menos de 24h → refrescando...');
+            tokens = await refrescarToken(tokens.refresh_token);
+        }
+    } else {
+        console.log('🔑 app_meta vacía → seed con OPD_REFRESH_TOKEN');
+        const seed = process.env.OPD_REFRESH_TOKEN;
+        if (!seed) throw new Error('No hay tokens en app_meta y falta OPD_REFRESH_TOKEN');
+        tokens = await refrescarToken(seed);
+    }
+
+    tokensActuales = tokens;
+    console.log('✅ Tokens listos.');
+}
+
+function getAccessToken() {
+    if (tokensActuales) return tokensActuales.access_token;
+    return config.oauth.replace('oauth:', '');
+}
+
+async function refrescarSiHaceFalta() {
+    if (!tokensActuales) return;
+    const restanteMs = tokensActuales.expires_at - Date.now();
+    if (restanteMs > 24 * 3600 * 1000) return;
+
+    console.log('⏳ Token con menos de 24h → refrescando (timer)...');
+    try {
+        const nuevos = await refrescarToken(tokensActuales.refresh_token);
+        tokensActuales = nuevos;
+
+        // Reconectar tmi.js con el token nuevo
+        try {
+            client.opts.identity.password = 'oauth:' + nuevos.access_token;
+            client.disconnect();
+            await client.connect();
+            console.log('🔄 tmi.js reconectado con token fresco.');
+        } catch (e) {
+            console.error('❌ Error reconectando tmi.js:', e.message);
+        }
+    } catch (e) {
+        console.error('❌ Error refrescando token en timer:', e.message);
+    }
+}
+
+// ============================================
 // CONSTANTES
 // ============================================
 const COOLDOWN_FRUTA = 10 * 60 * 1000; // 10 min
@@ -1908,8 +2061,8 @@ async function checkLiveHelix(canal) {
         const url = TWITCH_API_URL + '/streams?user_login=' + canal;
         const res = await fetch(url, {
             headers: {
-                'Client-ID': config.clientId,
-                'Authorization': 'Bearer ' + config.oauth.replace('oauth:', '')
+                'Client-ID': process.env.OPD_CLIENT_ID,
+                'Authorization': 'Bearer ' + getAccessToken()
             }
         });
         if (!res.ok) return false;
@@ -1932,8 +2085,8 @@ async function obtenerBroadcasterId(canal) {
         const url = TWITCH_API_URL + '/users?login=' + canal;
         const res = await fetch(url, {
             headers: {
-                'Client-ID': config.clientId,
-                'Authorization': 'Bearer ' + config.oauth.replace('oauth:', '')
+                'Client-ID': process.env.OPD_CLIENT_ID,
+                'Authorization': 'Bearer ' + getAccessToken()
             }
         });
         if (!res.ok) return null;
@@ -1982,8 +2135,8 @@ async function escanearChatters(canal) {
             '&moderator_id=' + config.botUserId + '&first=1000';
         const res = await fetch(url, {
             headers: {
-                'Client-ID': config.clientId,
-                'Authorization': 'Bearer ' + config.oauth.replace('oauth:', '')
+                'Client-ID': process.env.OPD_CLIENT_ID,
+                'Authorization': 'Bearer ' + getAccessToken()
             }
         });
         if (!res.ok) {
@@ -2473,10 +2626,6 @@ client.say = (channel, message) => {
     });
 };
 
-client.connect()
-    .then(() => console.log('Bot conectado como ' + config.botName))
-    .catch(err => console.error('Error al conectar:', err));
-
 // ============================================
 // JOIN / PART — LURK TRACKING
 // ============================================
@@ -2563,8 +2712,8 @@ async function sendWhisper(toUserId, message, forzarSusurro) {
         const response = await fetch(url, {
             method: 'POST',
             headers: {
-                'Client-ID': config.clientId,
-                'Authorization': 'Bearer ' + config.oauth.replace('oauth:', ''),
+                'Client-ID': process.env.OPD_CLIENT_ID,
+                'Authorization': 'Bearer ' + getAccessToken(),
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ message })
@@ -5031,8 +5180,28 @@ async function secuenciaArranque() {
     }
 }
 
-// Lanzar la secuencia al iniciar
-secuenciaArranque();
+// Arranque: inicializar tokens ANTES de conectar
+async function iniciar() {
+    try {
+        await inicializarTokens();
+    } catch (e) {
+        console.error('❌ No se pudieron inicializar tokens, abortando:', e.message);
+        process.exit(1);
+        return;
+    }
+    client.opts.identity.password = 'oauth:' + getAccessToken();
+    try {
+        await client.connect();
+        console.log('Bot conectado como ' + config.botName);
+    } catch (e) {
+        console.error('Error al conectar:', e);
+    }
+    secuenciaArranque();
+    setInterval(refrescarSiHaceFalta, 60 * 60 * 1000);
+    console.log('⏰ Timer de refresh de tokens activo (cada 1h).');
+    console.log('Bot escuchando...');
+}
+iniciar();
 
 // Schedulers periódicos (estos no arrancan con el boot, solo se registran)
 setInterval(ejecutarTimeoutDuelos, 2 * 60 * 1000);
@@ -5053,5 +5222,3 @@ setInterval(async () => {
         }
     } catch (e) { console.error('Error scheduler supremos:', e); }
 }, 30 * 1000);
-
-console.log('Bot escuchando...');
