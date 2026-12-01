@@ -1,6 +1,8 @@
 ﻿require('dotenv').config();
 const tmi = require('tmi.js');
 const { AsyncLocalStorage } = require('async_hooks');
+const https = require('https');
+const { URLSearchParams } = require('url');
 const config = require('./config.js');
 const db = require('./database.js');
 const {
@@ -14,7 +16,8 @@ const {
     getLurkV2, updateLurkV2,
     getLurkReg, updateLurkReg,
     recalcularObservacionNueva, agregarPuntosObservacionNueva,
-    avanzarVigencia
+    avanzarVigencia, getPuntosDiaActual,
+    getLurkRegCanal, updateLurkRegCanal, registrarUsuarioCanal, getCanalesDelUsuario
 } = db;
 
 // ============================================
@@ -1698,22 +1701,26 @@ async function lurkJoin(username, canal) {
     if (!c || !c.bot_activo) return;
     if (!(await canalEstaActivo(canal, c))) return;
 
+    // Registrar que el user tocó este canal (crea lurkreg_canal si no existe)
+    await registrarUsuarioCanal(username, canal);
+
     // Si alguien entra al chat y el canal está en vivo, el streamer también está en vivo.
     // Le abrimos el bloque al streamer si no lo tenía abierto todavía.
     if (username !== canal) {
         const streamerV2 = await getLurkV2(canal);
-        if (streamerV2 && !streamerV2.completo && !streamerV2.join_actual) {
-            await inicializarDiaLurkV2(canal);
-            await updateLurkV2(canal, { join_actual: new Date().toISOString() });
+        if (streamerV2 && !streamerV2.join_actual) {
+            await inicializarDiaLurkCanal(canal, canal);
+            await updateLurkV2(canal, { join_actual: new Date().toISOString(), canal_actual: canal });
             console.log('📺 Canal EN VIVO: ' + canal);
             console.log('👁️ JOIN (bloque abierto): ' + canal);
         }
     }
 
-    await inicializarDiaLurkV2(username);
+    await inicializarDiaLurkCanal(username, canal);
     const v2 = await getLurkV2(username);
     if (!v2) return;
-    if (v2.completo) return;
+    const reg = await getLurkRegCanal(username, canal);
+    if (reg && reg.completo_hoy) return;
     if (v2.join_actual) {
         if (v2.canal_actual === canal) return;
         const desde = Date.now() - new Date(v2.join_actual).getTime();
@@ -1730,30 +1737,26 @@ async function lurkPart(username, canal) {
     if (!v2 || !v2.join_actual) return;
     // Solo cerrar si el usuario se va del canal donde estaba abierto el bloque
     if (v2.canal_actual !== canal) return;
-    if (v2.completo) {
-        await updateLurkV2(username, { join_actual: null, canal_actual: null });
-        return;
-    }
+    // Cerrar bloque siempre (lurkCerrarBloque ya maneja el caso "completo_hoy")
     await lurkCerrarBloque(username);
 }
-async function rachaSeMantiene(ultimoDiaRacha, hoy) {
+async function rachaSeMantiene(username, canal, ultimoDiaRacha, hoy) {
     if (!ultimoDiaRacha) return false;
     if (ultimoDiaRacha === hoy) return true;
-    // Leer días con stream
-    const { data: ds } = await supabase.from('bot_config')
-        .select('valor').eq('clave', 'dias_con_stream').maybeSingle();
-    let dias = [];
-    if (ds && ds.valor) { try { dias = JSON.parse(ds.valor); } catch (e) { dias = []; } }
-    // Si no hay info de días con stream, asumimos que sí (no romper racha)
-    if (dias.length === 0) return true;
-    // ¿Hubo algún día con stream entre ultimoDiaRacha (exclusive) y hoy (exclusive)?
-    const enMedio = dias.filter(d => d > ultimoDiaRacha && d < hoy);
-    return enMedio.length === 0;
+    // ¿El canal streameó algún día entre ultimoDiaRacha (exclusive) y hoy (exclusive)?
+    const { data: streams } = await supabase.from('canal_dias_stream')
+        .select('fecha')
+        .eq('canal', canal)
+        .gt('fecha', ultimoDiaRacha)
+        .lt('fecha', hoy);
+    return !streams || streams.length === 0;
 }
 async function lurkCerrarBloque(username) {
     const v2 = await getLurkV2(username);
     if (!v2 || !v2.join_actual) return;
-    if (v2.completo) {
+    const canal = v2.canal_actual;
+    if (!canal) {
+        // Sin canal asignado: solo limpiar join_actual (edge case)
         await updateLurkV2(username, { join_actual: null });
         return;
     }
@@ -1768,15 +1771,22 @@ async function lurkCerrarBloque(username) {
     const user = await getUsuario(username);
     if (!user) return;
 
+    // Estado del canal (o crear si no existe por algún edge case)
+    let reg = await getLurkRegCanal(username, canal);
+    if (!reg) {
+        await registrarUsuarioCanal(username, canal);
+        reg = await getLurkRegCanal(username, canal);
+        if (!reg) return;
+    }
+
     const inicio = new Date(v2.join_actual).getTime();
     const minutosBloque = Math.max(0, Math.floor((Date.now() - inicio) / 60000));
-    const totalAntes = v2.minutos_hoy || 0;
+    const totalAntes = reg.minutos_hoy || 0;
     // Cap: nunca sumar más de lo que falta para llegar a 60 (3 postas).
-    // Si el bloque lleva >60 min abierto, se suman solo los que faltan.
     const minutosCap = Math.min(minutosBloque, Math.max(0, 60 - totalAntes));
     const totalDespues = totalAntes + minutosCap;
 
-    const postasAntes = v2.postas_hoy || 0;
+    const postasAntes = reg.postas_hoy || 0;
     const postasNuevas = Math.min(3, calcularPostasPorMinutos(totalDespues));
 
     let puntosNuevos = 0;
@@ -1784,50 +1794,47 @@ async function lurkCerrarBloque(username) {
         puntosNuevos += calcularPuntosPostas(postasAntes, postasNuevas);
     }
 
-    // Racha: solo al llegar a 3 postas por primera vez hoy
+    // Racha: solo al llegar a 3 postas por primera vez hoy en este canal
     let rachaNueva = null;
     let ultimoDiaRacha = null;
     if (postasNuevas >= 3 && postasAntes < 3) {
-        const reg = await getLurkReg(username);
-        if (reg) {
-            const hoy = getFechaHoy();
-            let racha = reg.racha || 0;
-            const mantieneRacha = await rachaSeMantiene(reg.ultimo_dia_racha, hoy);
-            if (!mantieneRacha) racha = 0;
-            racha += 1;
-            const bonusRacha = calcularBonusRacha(racha);
-            puntosNuevos += bonusRacha;
-            rachaNueva = racha;
-            ultimoDiaRacha = hoy;
-        }
+        const hoy = getFechaHoy();
+        let racha = reg.racha || 0;
+        const mantiene = await rachaSeMantiene(username, canal, reg.ultimo_dia_racha, hoy);
+        if (!mantiene) racha = 0;
+        racha += 1;
+        const bonusRacha = calcularBonusRacha(racha);
+        puntosNuevos += bonusRacha;
+        rachaNueva = racha;
+        ultimoDiaRacha = hoy;
     }
 
-    // Acreditar puntos (escribe en lurkreg.diaX + lurkv2.puntos_hoy)
+    // Acreditar puntos (escribe en lurkreg_canal + recalcula observación global MAX)
     if (puntosNuevos !== 0) {
-        await agregarPuntosObservacionNueva(username, puntosNuevos);
+        await agregarPuntosObservacionNueva(username, canal, puntosNuevos);
     }
 
-    // Avist pendiente: si llegó a ≥1 posta, acreditar
-    if (postasNuevas >= 1 && v2.avist_pendiente > 0) {
-        await agregarPuntosObservacionNueva(username, v2.avist_pendiente);
-        await updateLurkV2(username, { avist_pendiente: 0 });
+    // Avist pendiente del canal: si llegó a ≥1 posta, acreditar
+    if (postasNuevas >= 1 && reg.avist_pendiente > 0) {
+        await agregarPuntosObservacionNueva(username, canal, reg.avist_pendiente);
+        await updateLurkRegCanal(username, canal, { avist_pendiente: 0 });
     }
 
-    // Actualizar lurkv2
-    const updateV2 = {
+    // Actualizar contadores del día en el canal
+    const updateReg = {
         minutos_hoy: totalDespues,
         postas_hoy: postasNuevas,
-        join_actual: null,
-        canal_actual: null,
         ultimo_chequeo: new Date().toISOString()
     };
-    if (postasNuevas >= 3) updateV2.completo = true;
-    await updateLurkV2(username, updateV2);
-
-    // Actualizar racha en lurkreg
+    if (postasNuevas >= 3) updateReg.completo_hoy = true;
     if (rachaNueva !== null) {
-        await updateLurkReg(username, { racha: rachaNueva, ultimo_dia_racha: ultimoDiaRacha });
+        updateReg.racha = rachaNueva;
+        updateReg.ultimo_dia_racha = ultimoDiaRacha;
     }
+    await updateLurkRegCanal(username, canal, updateReg);
+
+    // Limpiar estado de sesión en lurkv2 (solo esos campos; los demás se dropean en Commit 3)
+    await updateLurkV2(username, { join_actual: null, canal_actual: null });
 
     // Minutos totales (para !infoop)
     if (minutosCap > 0) {
@@ -1839,15 +1846,15 @@ async function lurkCerrarBloque(username) {
         if (userPost) chequearHakiCambio('observacion', user.observacion || 0, userPost.observacion);
     }
 
-    console.log('📊 Lurk cerrado: ' + username + ' → ' + totalDespues + ' min, ' + postasNuevas + ' postas, +' + puntosNuevos + ' pts');
+    console.log('📊 Lurk cerrado: ' + username + ' @ ' + canal + ' → ' + totalDespues + ' min, ' + postasNuevas + ' postas, +' + puntosNuevos + ' pts');
 
-    // Notificación de rango
+    // Notificación de rango (global, basado en usuarios.observacion MAX)
     const userFresh = await getUsuario(username);
     if (userFresh) {
         const supObs = await esSupremoObservacion(username);
         const rangoActual = getRangoObservacion(userFresh.observacion || 0, supObs);
-        const reg = await getLurkReg(username);
-        const rangoNotif = reg ? (reg.rango_notificado === null || reg.rango_notificado === undefined ? -1 : reg.rango_notificado) : -1;
+        const regFresh = await getLurkReg(username);
+        const rangoNotif = regFresh ? (regFresh.rango_notificado === null || regFresh.rango_notificado === undefined ? -1 : regFresh.rango_notificado) : -1;
         if (rangoActual.idx === 0 && rangoNotif < 0 && (userFresh.observacion || 0) >= 1) {
             await notificar(username, userFresh.twitch_user_id, MENSAJES_RANGO_OBS[1]);
             await updateLurkReg(username, { rango_notificado: 0 });
@@ -1860,22 +1867,20 @@ async function lurkCerrarBloque(username) {
     }
 }
 
-async function inicializarDiaLurkV2(username) {
-    const v2 = await getLurkV2(username);
-    if (!v2) return null;
+async function inicializarDiaLurkCanal(username, canal) {
+    const reg = await getLurkRegCanal(username, canal);
+    if (!reg) return null;
     const hoy = getFechaHoy();
-    if (v2.ultimo_dia === hoy) return v2;
-    await updateLurkV2(username, {
+    if (reg.ultimo_dia === hoy) return reg;
+    await updateLurkRegCanal(username, canal, {
         minutos_hoy: 0,
         postas_hoy: 0,
         puntos_hoy: 0,
-        completo: false,
-        avist_reclamado: false,
+        completo_hoy: false,
         avist_pendiente: 0,
-        join_actual: null,
         ultimo_dia: hoy
     });
-    return await getLurkV2(username);
+    return await getLurkRegCanal(username, canal);
 }
 
 // Cache de live por canal (5 min TTL)
@@ -1987,45 +1992,47 @@ async function escanearChatters(canal) {
         }
         const data = await res.json();
         const chatters = data.data || [];
-        canalesEstadoScan[canal] = true; // Marcar como online (próximo OFFLINE sí va a loguear)
+        canalesEstadoScan[canal] = true;
 
-        // 3. Usuarios registrados (todos los que interactuaron con el bot alguna vez)
+        // 3. Usuarios registrados
         const { data: usuariosDb } = await supabase.from('usuarios').select('username');
         const usuariosSet = new Set((usuariosDb || []).map(u => u.username.toLowerCase()));
 
-        // 4. Registrados que están en el chat
+        // 4. Registrados en el chat
         const enChat = new Set();
         for (const ch of chatters) {
             const u = ch.user_login.toLowerCase();
             if (usuariosSet.has(u)) enChat.add(u);
         }
 
-        // 5. Reabrir bloques de los que están en el chat (omitiendo completos)
+        // 5. Reabrir bloques de los que están en el chat (omitiendo completos del canal)
         for (const username of enChat) {
+            // Registrar en lurkreg_canal
+            await registrarUsuarioCanal(username, canal);
+            const reg = await getLurkRegCanal(username, canal);
+            if (reg && reg.completo_hoy) continue;
             const v2 = await getLurkV2(username);
             if (!v2) continue;
-            if (v2.completo) continue;
-            // Si ya está abierto en este canal, solo renovar heartbeat
             if (v2.join_actual && v2.canal_actual === canal) {
                 await updateLurkV2(username, { ultimo_chequeo: new Date().toISOString() });
                 continue;
             }
-            // Si estaba en otro canal, cerrar ese bloque primero
             if (v2.join_actual) await lurkCerrarBloque(username);
-            await inicializarDiaLurkV2(username);
-            const v2Fresh = await getLurkV2(username);
-            if (v2Fresh && !v2Fresh.completo) {
-                await updateLurkV2(username, { join_actual: new Date().toISOString(), canal_actual: canal, ultimo_chequeo: new Date().toISOString() });
-            }
+            await inicializarDiaLurkCanal(username, canal);
+            await updateLurkV2(username, {
+                join_actual: new Date().toISOString(),
+                canal_actual: canal,
+                ultimo_chequeo: new Date().toISOString()
+            });
         }
 
-        // 6. Cerrar bloques de registrados que ya NO están en el chat
+        // 6. Cerrar bloques huérfanos (registrados que ya no están en el chat)
         const { data: conBloque } = await supabase.from('lurkv2')
             .select('usuario, canal_actual, ultimo_chequeo').not('join_actual', 'is', null);
         if (conBloque) {
             for (const row of conBloque) {
                 if (enChat.has(row.usuario) || !usuariosSet.has(row.usuario)) continue;
-                if (row.canal_actual !== canal) continue; // proteger streamer (null) y otros canales
+                if (row.canal_actual !== canal) continue;
                 if (!row.ultimo_chequeo) continue;
                 const minSinVer = (Date.now() - new Date(row.ultimo_chequeo).getTime()) / 60000;
                 if (minSinVer > 20) {
@@ -2066,57 +2073,59 @@ async function programarProximoScan() {
     }, ms);
 }
 async function cerrarDiaObservacion(fechaAnterior) {
-    // Verificar si el día anterior tuvo stream (según bot_config.dias_con_stream)
-    const { data: ds } = await supabase.from('bot_config')
-        .select('valor').eq('clave', 'dias_con_stream').maybeSingle();
-    let dias = [];
-    if (ds && ds.valor) {
-        try { dias = JSON.parse(ds.valor); } catch (e) { dias = []; }
-    }
-    if (!dias.includes(fechaAnterior)) {
+    // ¿Qué canales streamearon ese día?
+    const { data: streamsAyer } = await supabase.from('canal_dias_stream')
+        .select('canal').eq('fecha', fechaAnterior);
+    if (!streamsAyer || streamsAyer.length === 0) {
         console.log('📅 Cierre ' + fechaAnterior + ': sin stream, vigencia no avanza');
         return;
     }
-    // Avanzar vigencia para todos los usuarios de lurkreg
-    const { data: usuarios } = await supabase.from('lurkreg').select('usuario');
-    if (!usuarios || usuarios.length === 0) return;
-    for (const u of usuarios) {
-        await avanzarVigencia(u.usuario);
+    const canalesConStream = new Set(streamsAyer.map(r => r.canal));
+
+    // Para cada canal con stream ayer, avanzar vigencia de sus usuarios en lurkreg_canal
+    let totalUsers = 0;
+    for (const canal of canalesConStream) {
+        const { data: filas } = await supabase.from('lurkreg_canal')
+            .select('usuario').eq('canal', canal);
+        for (const f of (filas || [])) {
+            await avanzarVigencia(f.usuario, canal);
+            totalUsers++;
+        }
     }
-    console.log('📅 Cierre ' + fechaAnterior + ': vigencia avanzada para ' + usuarios.length + ' usuarios');
+    console.log('📅 Cierre ' + fechaAnterior + ': vigencia avanzada para ' + totalUsers + ' filas (canales: ' + Array.from(canalesConStream).join(', ') + ')');
 }
 // Cierra automáticamente los bloques que ya alcanzaron 60 min (3 postas completas).
 // Corre cada 2 min para minimizar latencia.
 async function cerrarBloquesCompletos() {
     try {
         const { data: abiertos } = await supabase.from('lurkv2')
-            .select('usuario, minutos_hoy, postas_hoy, join_actual, completo, avist_pendiente')
+            .select('usuario, canal_actual, join_actual')
             .not('join_actual', 'is', null);
         if (!abiertos || abiertos.length === 0) return;
         const ahora = Date.now();
         for (const row of abiertos) {
-            if (row.completo) continue;
+            if (!row.canal_actual) continue;
+            const reg = await getLurkRegCanal(row.usuario, row.canal_actual);
+            if (!reg) continue;
+            if (reg.completo_hoy) continue;
             const transcurridos = Math.floor((ahora - new Date(row.join_actual).getTime()) / 60000);
-            const total = (row.minutos_hoy || 0) + transcurridos;
-            // Si llegó a 60 min → cierre normal del bloque
+            const total = (reg.minutos_hoy || 0) + transcurridos;
             if (total >= 60) {
                 await lurkCerrarBloque(row.usuario);
                 continue;
             }
-            // Partial acredit: acreditar postas nuevas sin cerrar el bloque
             const postasActuales = Math.min(3, calcularPostasPorMinutos(total));
-            const postasAntes = row.postas_hoy || 0;
+            const postasAntes = reg.postas_hoy || 0;
             if (postasActuales > postasAntes) {
                 const puntosNuevos = calcularPuntosPostas(postasAntes, postasActuales);
-                await agregarPuntosObservacionNueva(row.usuario, puntosNuevos);
-                await updateLurkV2(row.usuario, { postas_hoy: postasActuales });
-                console.log('📊 Acreditación parcial: ' + row.usuario + ' → ' + postasActuales + ' postas, +' + puntosNuevos + ' pts');
+                await agregarPuntosObservacionNueva(row.usuario, row.canal_actual, puntosNuevos);
+                await updateLurkRegCanal(row.usuario, row.canal_actual, { postas_hoy: postasActuales });
+                console.log('📊 Acreditación parcial: ' + row.usuario + ' @ ' + row.canal_actual + ' → ' + postasActuales + ' postas, +' + puntosNuevos + ' pts');
             }
-            // Avist pendiente: si ya alcanzó 1 posta, acreditar
-            if (postasActuales >= 1 && row.avist_pendiente > 0) {
-                await agregarPuntosObservacionNueva(row.usuario, row.avist_pendiente);
-                await updateLurkV2(row.usuario, { avist_pendiente: 0 });
-                console.log('📊 Avist acreditado: ' + row.usuario + ' +' + row.avist_pendiente + ' pts');
+            if (postasActuales >= 1 && reg.avist_pendiente > 0) {
+                await agregarPuntosObservacionNueva(row.usuario, row.canal_actual, reg.avist_pendiente);
+                await updateLurkRegCanal(row.usuario, row.canal_actual, { avist_pendiente: 0 });
+                console.log('📊 Avist acreditado: ' + row.usuario + ' @ ' + row.canal_actual + ' +' + reg.avist_pendiente + ' pts');
             }
         }
     } catch (e) { console.error('❌ Error cerrarBloquesCompletos:', e); }
@@ -2126,33 +2135,7 @@ async function lurkChequeoPeriodico() {
         const hoy = getFechaHoy();
         const ayer = getFechaOffset(-1);
 
-        // 1. Cerrar bloques y resetear a TODOS los que quedaron en el día anterior
-        const { data: desfasados } = await supabase.from('lurkv2')
-            .select('usuario, join_actual, ultimo_dia')
-            .neq('ultimo_dia', hoy);
-        if (desfasados) {
-            for (const a of desfasados) {
-                if (a.join_actual) {
-                    await lurkCerrarBloque(a.usuario); // Esto ya limpia canal_actual
-                }
-                await inicializarDiaLurkV2(a.usuario);
-            }
-            // Forzar un scan inmediato para reabrir bloques del nuevo día en canales live
-            for (const canal of CANALES_CON_LURK) {
-                try { await escanearChatters(canal); }
-                catch (e) { console.error('Error scan post-cierre ' + canal + ':', e); }
-            }
-        }
-
-        // 2. Cierre del día anterior (una sola vez por día)
-        const { data: flag } = await supabase.from('bot_config')
-            .select('valor').eq('clave', 'cierre_dia_ultimo').maybeSingle();
-        if (!flag || flag.valor !== ayer) {
-            await cerrarDiaObservacion(ayer);
-            await supabase.from('bot_config').upsert({ clave: 'cierre_dia_ultimo', valor: ayer });
-        }
-
-        // 3. Actualizar live_minutos de canales
+        // 1. Actualizar live_minutos de canales
         const canales = await getCanales();
         for (const c of canales) {
             if (!c.bot_activo) continue;
@@ -2164,14 +2147,37 @@ async function lurkChequeoPeriodico() {
             const updateC = { live_minutos_hoy: liveMin, ultimo_dia_live: hoy };
             if (liveMin >= LURK_LIVE_MINIMO && c.dia_contado_2h !== hoy) {
                 updateC.dia_contado_2h = hoy;
+                // Registrar en canal_dias_stream
+                await supabase.from('canal_dias_stream').upsert(
+                    { canal: c.canal, fecha: hoy },
+                    { onConflict: 'canal,fecha' }
+                );
                 console.log('📺 Día con stream contado: ' + c.canal + ' → ' + hoy);
             }
             await updateCanal(c.canal, updateC);
         }
 
-        // 4. Registrar el día en el historial de días con stream
-        // SOLO si algún canal alcanzó el umbral (dia_contado_2h = hoy).
-        // Un stream corto (<1.5h) ya NO rompe rachas.
+        // 2. Cierre del día anterior (una sola vez por día)
+        const { data: flag } = await supabase.from('bot_config')
+            .select('valor').eq('clave', 'cierre_dia_ultimo').maybeSingle();
+        if (!flag || flag.valor !== ayer) {
+            await cerrarDiaObservacion(ayer);
+            await supabase.from('bot_config').upsert({ clave: 'cierre_dia_ultimo', valor: ayer });
+        }
+
+        // 3. Reset de avist_pendiente del día anterior (para que no quede colgado)
+        // y reset de contadores diarios de canales que no se inicializaron hoy.
+        // Solo para filas cuyo ultimo_dia < hoy.
+        const { data: desfasados } = await supabase.from('lurkreg_canal')
+            .select('id, usuario, canal').lt('ultimo_dia', hoy);
+        if (desfasados && desfasados.length > 0) {
+            for (const d of desfasados) {
+                await inicializarDiaLurkCanal(d.usuario, d.canal);
+            }
+        }
+
+        // 4. Historial global (analytics legacy) — se mantiene actualizándose
+        // para no romper nada que todavía lea dias_con_stream
         const { data: canalesConUmbral } = await supabase.from('canales')
             .select('canal').eq('dia_contado_2h', hoy).limit(1);
         const huboDiaConStream = canalesConUmbral && canalesConUmbral.length > 0;
@@ -2299,7 +2305,6 @@ function msHastaProximoMedia() {
 
 async function programarProximoNpc() {
     const ms = msHastaProximoMedia();
-    console.log('👁️ Próximo anuncio NPC en ' + Math.round(ms / 60000) + ' min');
     setTimeout(async () => {
         try { await anunciarNpc(); }
         catch (e) { console.error('Error NPC:', e); }
@@ -2313,7 +2318,6 @@ async function procesarPersonaje(username, nombreIngresado, fromUserId, esChat, 
             await sendWhisper(fromUserId, msgLargo);
             return;
         }
-        // Si viene de chat, siempre mensaje corto en chat (sin intentar susurro)
         if (chatChannel) client.say(chatChannel, '@' + username + ' ' + msgCorto);
     };
 
@@ -2325,29 +2329,45 @@ async function procesarPersonaje(username, nombreIngresado, fromUserId, esChat, 
         await responder('⏳ Ya pasó la ventana de reclamo.', '⏳ La ventana ya cerró.');
         return;
     }
-    const v2 = await getLurkV2(username);
-    if (!v2) return;
-    if (v2.avist_reclamado) {
+    const user = await getUsuario(username);
+    if (!user) return;
+    const hoy = getFechaHoy();
+    if (user.ultimo_avist_fecha === hoy) {
         await responder('Ya reclamaste tu avistamiento de hoy. Volvé mañana.', '✅ Ya reclamaste hoy.');
         return;
     }
     const ingresado = nombreIngresado.toLowerCase().trim();
     const correcto = npcActual.toLowerCase().trim();
-    if (ingresado === correcto) {
-        await updateLurkV2(username, { avist_reclamado: true });
-        if ((v2.postas_hoy || 0) >= 1) {
-            const userAntes = await getUsuario(username);
-            const obsAntes = (userAntes && userAntes.observacion) || 0;
-            await agregarPuntosObservacionNueva(username, 2);
-            const userPost = await getUsuario(username);
-            if (userPost) chequearHakiCambio('observacion', obsAntes, userPost.observacion);
-            await responder('👁️ ¡Bien visto! +2 de Haki de Observación para vos.', '✅ +2 Observación 👁️');
-        } else {
-            await updateLurkV2(username, { avist_pendiente: 2 });
-            await responder('👁️ ¡Acertaste! Aunque... hace falta que estés al menos 10 min en el stream. Cuando llegues, te sumo los puntos.', '✅ Correcto, pero necesitás 10 min en el chat 👁️');
-        }
-    } else {
+    if (ingresado !== correcto) {
         await responder('❌ Ese no era, locura.', '❌ No era.');
+        return;
+    }
+    // Marcar avist reclamado (global, 1 por user por día)
+    await updateUsuario(username, { ultimo_avist_fecha: hoy });
+    // Aplicar +2 a cada canal del user (o dejar pendiente por canal)
+    const canales = await getCanalesDelUsuario(username);
+    if (!canales || canales.length === 0) {
+        await responder('👁️ ¡Bien visto! Pero no tenés canales registrados todavía.', '✅ Correcto.');
+        return;
+    }
+    const obsAntes = user.observacion || 0;
+    let algunCanalConPosta = false;
+    for (const canal of canales) {
+        const reg = await getLurkRegCanal(username, canal);
+        if (!reg) continue;
+        if ((reg.postas_hoy || 0) >= 1) {
+            await agregarPuntosObservacionNueva(username, canal, 2);
+            algunCanalConPosta = true;
+        } else {
+            await updateLurkRegCanal(username, canal, { avist_pendiente: 2 });
+        }
+    }
+    const userPost = await getUsuario(username);
+    if (userPost) chequearHakiCambio('observacion', obsAntes, userPost.observacion);
+    if (algunCanalConPosta) {
+        await responder('👁️ ¡Bien visto! +2 de Haki de Observación para vos.', '✅ +2 Observación 👁️');
+    } else {
+        await responder('👁️ ¡Acertaste! Aunque... hace falta que estés al menos 10 min en el stream. Cuando llegues, te sumo los puntos.', '✅ Correcto, pero necesitás 10 min en el chat 👁️');
     }
 }
 // ============================================
@@ -2441,11 +2461,16 @@ const client = new tmi.Client({
     channels: [config.channelName, 'op_d_bot', 'lenno_ap', 'pepeecr']
 });
 
-// Wrapper: loguea TODAS las respuestas del bot en el chat
+// Wrapper: loguea y manda vía Helix para que aparezca el emblema de bot.
+// Si Helix falla (red, token, lo que sea), cae a IRC como fallback.
 const _originalSay = client.say.bind(client);
 client.say = (channel, message) => {
-    console.log('💬 Bot → ' + channel + ': ' + message.replace(/\n/g, ' | '));
-    return _originalSay(channel, message);
+    const canal = channel.replace('#', '').toLowerCase();
+    console.log('💬 Bot → ' + canal + ': ' + message.replace(/\n/g, ' | '));
+    return sayViaHelix(canal, message).catch((e) => {
+        console.error('❌ sayViaHelix falló en ' + canal + ': ' + e.message + ' → fallback a IRC');
+        return _originalSay(channel, message);
+    });
 };
 
 client.connect()
@@ -2556,6 +2581,147 @@ async function sendWhisper(toUserId, message, forzarSusurro) {
         return false;
     }
 }
+
+
+// ============================================
+// APP TOKEN + ENVÍO VÍA HELIX (para el emblema de bot)
+// ============================================
+let appTokenCache = { token: null, expiresAt: 0 };
+let appTokenPromise = null;
+
+function getAppToken() {
+    if (appTokenCache.token && Date.now() < appTokenCache.expiresAt - 5 * 60 * 1000) {
+        return Promise.resolve(appTokenCache.token);
+    }
+    if (appTokenPromise) return appTokenPromise;
+    appTokenPromise = new Promise((resolve, reject) => {
+        const clientId = process.env.OPD_CLIENT_ID;
+        const clientSecret = process.env.OPD_CLIENT_SECRET;
+        if (!clientId || !clientSecret) {
+            appTokenPromise = null;
+            return reject(new Error('Faltan OPD_CLIENT_ID / OPD_CLIENT_SECRET en el entorno'));
+        }
+        const params = new URLSearchParams();
+        params.append('client_id', clientId);
+        params.append('client_secret', clientSecret);
+        params.append('grant_type', 'client_credentials');
+        const body = params.toString();
+        const req = https.request({
+            hostname: 'id.twitch.tv',
+            port: 443,
+            path: '/oauth2/token',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Content-Length': Buffer.byteLength(body)
+            }
+        }, (res) => {
+            let data = '';
+            res.on('data', c => data += c);
+            res.on('end', () => {
+                appTokenPromise = null;
+                if (res.statusCode !== 200) {
+                    return reject(new Error('AppToken HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
+                }
+                try {
+                    const parsed = JSON.parse(data);
+                    if (!parsed.access_token) return reject(new Error('AppToken sin access_token'));
+                    appTokenCache = {
+                        token: parsed.access_token,
+                        expiresAt: Date.now() + (parsed.expires_in * 1000)
+                    };
+                    resolve(parsed.access_token);
+                } catch (e) {
+                    reject(new Error('AppToken JSON inválido: ' + e.message));
+                }
+            });
+        });
+        req.on('error', (e) => { appTokenPromise = null; reject(e); });
+        req.write(body);
+        req.end();
+    });
+    return appTokenPromise;
+}
+
+function getBroadcasterIdViaOpd(canal) {
+    const cached = broadcasterIdsCache[canal];
+    if (cached && Date.now() - cached.timestamp < BROADCASTER_CACHE_TTL) {
+        return Promise.resolve(cached.id);
+    }
+    return getAppToken().then((token) => {
+        return new Promise((resolve, reject) => {
+            const clientId = process.env.OPD_CLIENT_ID;
+            const req = https.request({
+                hostname: 'api.twitch.tv',
+                port: 443,
+                path: '/helix/users?login=' + encodeURIComponent(canal),
+                method: 'GET',
+                headers: { 'Client-Id': clientId, 'Authorization': 'Bearer ' + token }
+            }, (res) => {
+                let data = '';
+                res.on('data', c => data += c);
+                res.on('end', () => {
+                    if (res.statusCode !== 200) {
+                        return reject(new Error('users HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
+                    }
+                    try {
+                        const parsed = JSON.parse(data);
+                        if (!parsed.data || !parsed.data[0]) return reject(new Error('canal no encontrado: ' + canal));
+                        const id = parsed.data[0].id;
+                        broadcasterIdsCache[canal] = { id, timestamp: Date.now() };
+                        resolve(id);
+                    } catch (e) {
+                        reject(new Error('users JSON inválido: ' + e.message));
+                    }
+                });
+            });
+            req.on('error', reject);
+            req.end();
+        });
+    });
+}
+
+function sayViaHelix(canal, mensaje) {
+    return Promise.all([getBroadcasterIdViaOpd(canal), getAppToken()]).then((resultados) => {
+        const broadcasterId = resultados[0];
+        const token = resultados[1];
+        const senderId = config.botUserId;
+        if (!senderId) return Promise.reject(new Error('config.botUserId vacío'));
+        const clientId = process.env.OPD_CLIENT_ID;
+        const payload = JSON.stringify({
+            broadcaster_id: broadcasterId,
+            sender_id: senderId,
+            message: mensaje
+        });
+        return new Promise((resolve, reject) => {
+            const req = https.request({
+                hostname: 'api.twitch.tv',
+                port: 443,
+                path: '/helix/chat/messages',
+                method: 'POST',
+                headers: {
+                    'Client-Id': clientId,
+                    'Authorization': 'Bearer ' + token,
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(payload)
+                }
+            }, (res) => {
+                let data = '';
+                res.on('data', c => data += c);
+                res.on('end', () => {
+                    if (res.statusCode !== 200) {
+                        return reject(new Error('chat/messages HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
+                    }
+                    resolve(true);
+                });
+            });
+            req.on('error', reject);
+            req.write(payload);
+            req.end();
+        });
+    });
+}
+
 // ============================================
 // !SUSURRAME — test de susurro
 // ============================================
@@ -3373,14 +3539,21 @@ async function handleWhisper(event) {
             await sendWhisper(fromUserId, '⏳ Esperá unos segundos.'); return;
         }
         cooldownsLurk[username].observacion = Date.now();
-        await inicializarDiaLurkV2(username);
+        // Si no tiene bloque abierto, intentar abrir uno en el primer canal live con lurk
         const v2Obs = await getLurkV2(username);
-        let canalActivoObs = false;
-        for (const canal of CANALES_CON_LURK) {
-            if (await canalEstaActivo(canal)) { canalActivoObs = true; break; }
-        }
-        if (v2Obs && !v2Obs.completo && !v2Obs.join_actual && v2Obs.ultimo_dia === getFechaHoy() && canalActivoObs) {
-            await updateLurkV2(username, { join_actual: new Date().toISOString() });
+        if (v2Obs && !v2Obs.join_actual) {
+            let canalLive = null;
+            for (const canal of CANALES_CON_LURK) {
+                if (await canalEstaActivo(canal)) { canalLive = canal; break; }
+            }
+            if (canalLive) {
+                await registrarUsuarioCanal(username, canalLive);
+                const reg = await getLurkRegCanal(username, canalLive);
+                if (reg && !reg.completo_hoy) {
+                    await inicializarDiaLurkCanal(username, canalLive);
+                    await updateLurkV2(username, { join_actual: new Date().toISOString(), canal_actual: canalLive });
+                }
+            }
         }
         await mostrarObservacion(username, fromUserId);
         return;
@@ -3424,13 +3597,10 @@ async function handleWhisper(event) {
         const supArm = await esSupremoArmadura(username);
         const supObs = await esSupremoObservacion(username);
         const supConq = await esSupremoConquistador(username);
-        const lurkInfo = await getLurkV2(username);
         const duelosHoy = await contarDuelosHoy(username);
-        // ¿Puede buscar fruta?
         const tieneYami = user.fruta === 'Yami Yami no Mi';
         const puedeBuscarFruta = !user.fruta || (tieneYami && !user.fruta_2);
 
-        // Armar texto de fruta
         let frutaTexto = '🍎 Ninguna';
         if (user.fruta) {
             const { data: f } = await supabase.from('frutas').select('emoji').eq('nombre', user.fruta).single();
@@ -3445,7 +3615,6 @@ async function handleWhisper(event) {
         const opUsosHoy = (user.ultimo_op_fecha === hoyInfo) ? (user.op_usos_hoy || 0) : 0;
         const frutaUsosHoy = (user.ultimo_dia_fruta === hoyInfo) ? (user.fruta_intentos_hoy || 0) : 0;
 
-        // Estado de !fruta (solo si puede tirarlo)
         let estadoFruta = '';
         if (puedeBuscarFruta) {
             if (frutaUsosHoy >= FRUTA_LIMITE_DIARIO) {
@@ -3464,7 +3633,6 @@ async function handleWhisper(event) {
         }
         frutaTexto += estadoFruta;
 
-        // Estado de !op
         let opTxt;
         if (opUsosHoy >= 3) {
             opTxt = '🎮 !op: ' + opUsosHoy + '/3 🗓️✅';
@@ -3480,20 +3648,29 @@ async function handleWhisper(event) {
             }
         }
 
-        // Rangos de haki
         const rangoArm = getRangoArmadura(user.armadura || 0, supArm);
         const rangoObs = getRangoObservacion(user.observacion || 0, supObs);
         const rangoConq = getRangoConquistador(user.conquistador || 0, supConq);
 
-        // Postas (con progreso del bloque abierto)
-        let minLurkHoy = (lurkInfo && lurkInfo.minutos_hoy) || 0;
-        if (lurkInfo && lurkInfo.join_actual && !lurkInfo.completo) {
-            const transcurridos = Math.max(0, Math.floor((Date.now() - new Date(lurkInfo.join_actual).getTime()) / 60000));
+        // Lurk: determinar canal activo (bloque abierto o canal con más puntos)
+        const v2Info = await getLurkV2(username);
+        let canalInfoActivo = null;
+        if (v2Info && v2Info.join_actual && v2Info.canal_actual) {
+            canalInfoActivo = v2Info.canal_actual;
+        } else {
+            const { data: filas } = await supabase.from('lurkreg_canal')
+                .select('canal, puntos_actuales').eq('usuario', username)
+                .order('puntos_actuales', { ascending: false }).limit(1);
+            if (filas && filas.length > 0) canalInfoActivo = filas[0].canal;
+        }
+        const regInfo = canalInfoActivo ? await getLurkRegCanal(username, canalInfoActivo) : null;
+        let minLurkHoy = (regInfo && regInfo.minutos_hoy) || 0;
+        if (v2Info && v2Info.join_actual && v2Info.canal_actual === canalInfoActivo) {
+            const transcurridos = Math.max(0, Math.floor((Date.now() - new Date(v2Info.join_actual).getTime()) / 60000));
             minLurkHoy += transcurridos;
         }
         const postasHoy = Math.min(3, calcularPostasPorMinutos(minLurkHoy));
 
-        // Explorar
         let estadoExplorar = '🗺️ disponible';
         if (user.evento_explorar_estado === 'pendiente') estadoExplorar = '🗺️ pendiente';
         else {
@@ -3501,21 +3678,19 @@ async function handleWhisper(event) {
             if (!cd.ok) estadoExplorar = '🗺️ usada. Próxima en ' + formatTiempoRestante(cd.restante);
         }
 
-        // Recompensa
         const recompensaReal = await getRecompensaReal(user);
         await updateUsuario(username, { recompensa_publica: recompensaReal });
         const rangoRecS = await getRangoRecompensa(username);
         let sufijoRangoS = '';
         if (rangoRecS) sufijoRangoS = ' ' + getEmojiRango(rangoRecS) + ' ' + getNombreRango(rangoRecS);
 
-        // Armado del mensaje (1 línea)
         const partes = [
             frutaTexto,
             '🛡️ ' + rangoArm.nombre + ' (' + (user.armadura || 0) + ') ' + rangoArm.emoji,
             '👁️ ' + rangoObs.nombre + ' (' + (user.observacion || 0) + ') ' + rangoObs.emoji,
             '⚜️ ' + rangoConq.nombre + ' (' + Math.floor(user.conquistador || 0) + ') ' + rangoConq.emoji,
             opTxt,
-            '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min)',
+            '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min' + (canalInfoActivo ? ' @ ' + canalInfoActivo : '') + ')',
             estadoExplorar,
             '⚔️ Duelos ' + duelosHoy + '/10',
             '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS
@@ -3889,35 +4064,49 @@ async function mostrarObservacion(username, fromUserId) {
     const user = await getUsuario(username);
     if (!user) return;
     const v2 = await getLurkV2(username);
-    if (!v2) { await sendWhisper(fromUserId, 'Error.'); return; }
-    const reg = await getLurkReg(username);
+    // Determinar canal activo: preferir el del bloque abierto
+    let canalActivo = null;
+    if (v2 && v2.join_actual && v2.canal_actual) {
+        canalActivo = v2.canal_actual;
+    } else {
+        const { data: filas } = await supabase.from('lurkreg_canal')
+            .select('canal, puntos_actuales').eq('usuario', username)
+            .order('puntos_actuales', { ascending: false }).limit(1);
+        if (filas && filas.length > 0) canalActivo = filas[0].canal;
+    }
+    if (!canalActivo) {
+        await sendWhisper(fromUserId, '📡 Todavía no tenés actividad en ningún canal con lurk.');
+        return;
+    }
+    await inicializarDiaLurkCanal(username, canalActivo);
+    const reg = await getLurkRegCanal(username, canalActivo);
     if (!reg) { await sendWhisper(fromUserId, 'Error.'); return; }
     const supObs = await esSupremoObservacion(username);
     const rango = getRangoObservacion(user.observacion || 0, supObs);
 
-    // Calcular progreso actual (incluyendo bloque abierto si lo hay)
-    let minutosActuales = v2.minutos_hoy || 0;
-    if (v2.join_actual && !v2.completo) {
+    // Progreso actual del día en el canal activo
+    let minutosActuales = reg.minutos_hoy || 0;
+    if (v2 && v2.join_actual && v2.canal_actual === canalActivo) {
         const transcurridos = Math.max(0, Math.floor((Date.now() - new Date(v2.join_actual).getTime()) / 60000));
         minutosActuales += transcurridos;
     }
     const postasActuales = Math.min(3, calcularPostasPorMinutos(minutosActuales));
-    const ptsHoy = v2.puntos_hoy || 0;
-    const ptsPendientes = v2.avist_pendiente || 0;
+    const ptsHoy = reg.puntos_hoy || 0;
+    const ptsPendientes = reg.avist_pendiente || 0;
     const racha = reg.racha || 0;
     const bonusRacha = racha > 0 ? calcularBonusRacha(racha) : 0;
 
+    // Avist: global para reclamado, por canal para pendiente
+    const avistReclamadoHoy = user.ultimo_avist_fecha === getFechaHoy();
     let avistamiento = '❌ no reclamado';
-    if (v2.avist_reclamado) {
-        avistamiento = (v2.avist_pendiente > 0) ? '⏳ pendiente (necesitás 10 min en el chat)' : '✅ reclamado';
+    if (avistReclamadoHoy) {
+        avistamiento = (reg.avist_pendiente > 0) ? '⏳ pendiente (necesitás 10 min en el chat)' : '✅ reclamado';
     }
 
     let faltan = '';
     if (postasActuales < 3) faltan = 'Faltan: ' + (3 - postasActuales) + ' posta' + (postasActuales === 2 ? '' : 's') + ' para completar el día';
     else faltan = '¡Día completo!';
 
-    // Racha: si todavía no completó las 3 postas, la racha de hoy no está confirmada.
-    // Mostrarla como "pendiente" en vez de mostrar la racha del día anterior como si fuera actual.
     let rachaMsg;
     if (postasActuales < 3) {
         if (racha > 0) {
@@ -3929,12 +4118,10 @@ async function mostrarObservacion(username, fromUserId) {
         rachaMsg = '🔥 Racha: ' + racha + ' día' + (racha === 1 ? '' : 's') + (bonusRacha > 0 ? ' (bonus +' + bonusRacha + ')' : '');
     }
 
-    // Al usuario le mostramos los minutos topeados a 60 (el máximo que da postas).
-    // Si tiene 24, ve 24. Si tiene 63, ve 60. Coherente con las postas mostradas.
     const minutosMostrar = Math.min(minutosActuales, 60);
     const _rangoObs = getRangoObservacion(user.observacion || 0, supObs);
-    console.log('[OBSERVACION] ' + username + ' | min ' + minutosActuales + ' (postas ' + postasActuales + '/3) | pts_hoy ' + ptsHoy + ' | pend ' + ptsPendientes + ' | racha ' + racha + ' | avist_recl ' + (v2.avist_reclamado ? 'true' : 'false') + ' | rango ' + _rangoObs.nombre + '(' + (user.observacion || 0) + ') | F ' + getFactorRango(user.conquistador || 0));
-    const msg = '📡 Haki de Observación\n' +
+    console.log('[OBSERVACION] ' + username + ' @ ' + canalActivo + ' | min ' + minutosActuales + ' (postas ' + postasActuales + '/3) | pts_hoy ' + ptsHoy + ' | pend ' + ptsPendientes + ' | racha ' + racha + ' | avist_recl ' + (avistReclamadoHoy ? 'true' : 'false') + ' | rango ' + _rangoObs.nombre + '(' + (user.observacion || 0) + ') | F ' + getFactorRango(user.conquistador || 0));
+    const msg = '📡 Haki de Observación (' + canalActivo + ')\n' +
         '🚩 Postas hoy: ' + postasActuales + '/3 (' + minutosMostrar + ' min)\n' +
         '📈 Puntos hoy: +' + ptsHoy + (ptsPendientes > 0 ? ' (+' + ptsPendientes + ' pendiente)' : '') + '\n' +
         rachaMsg + '\n' +

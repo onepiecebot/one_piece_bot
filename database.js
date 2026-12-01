@@ -249,68 +249,139 @@ async function updateLurkReg(username, datos) {
 
 // ==================== LURKREG (negocio) ====================
 
-// Suma los 20 slots contados (todos menos el de vigencia)
-async function recalcularObservacionNueva(username) {
-    const reg = await getLurkReg(username);
-    if (!reg) return null;
-    const v = reg.vigencia || 0;
-    
-    let total21 = 0;
-    for (let i = 1; i <= 21; i++) total21 += reg['dia' + i] || 0;
-    
-    let total;
-    if (v <= 20) {
-        total = total21;
-    } else {
-        const slotActual = ((v - 1) % 21) + 1;
-        const slotNext = (slotActual % 21) + 1;
-        const vActual = reg['dia' + slotActual] || 0;
-        const vNext = reg['dia' + slotNext] || 0;
-        total = total21 - Math.min(vActual, vNext);
+// ============================================
+// LURKREG_CANAL (estado por canal)
+// ============================================
+
+// Lee la fila de lurkreg_canal para user+canal.
+// Si no existe y el user existe en usuarios, la crea vacía.
+async function getLurkRegCanal(username, canal) {
+    const { data, error } = await supabase
+        .from('lurkreg_canal').select('*')
+        .eq('usuario', username).eq('canal', canal).limit(1);
+    if (error) { console.error('❌ Error getLurkRegCanal:', error.message); return null; }
+    if (!data || data.length === 0) {
+        // No crear si el user no existe
+        const { data: user } = await supabase
+            .from('usuarios').select('username').eq('username', username).limit(1);
+        if (!user || user.length === 0) return null;
+        const { data: created, error: insErr } = await supabase
+            .from('lurkreg_canal')
+            .insert([{ usuario: username, canal: canal, ultima_actividad: getFechaHoy() }])
+            .select().limit(1);
+        if (insErr) { console.error('❌ Error creando lurkreg_canal:', insErr.message); return null; }
+        return created && created[0];
     }
-    total = Math.max(0, total);
-    await updateLurkReg(username, { puntos_actuales: total });
-    await updateUsuario(username, { observacion: total });
-    return total;
+    return data[0];
 }
 
-// Agrega puntos al slot de vigencia actual + lurkv2.puntos_hoy
-async function agregarPuntosObservacionNueva(username, puntos) {
+async function updateLurkRegCanal(username, canal, datos) {
+    const { data, error } = await supabase
+        .from('lurkreg_canal')
+        .update(datos).eq('usuario', username).eq('canal', canal)
+        .select();
+    if (error) { console.error('❌ Error updateLurkRegCanal:', error.message); return null; }
+    return data;
+}
+
+// Registra que el user estuvo activo en el canal hoy.
+// Solo actualiza ultima_actividad si ya existe; crea si no.
+async function registrarUsuarioCanal(username, canal) {
+    const hoy = getFechaHoy();
+    const { data: existing } = await supabase
+        .from('lurkreg_canal').select('id')
+        .eq('usuario', username).eq('canal', canal).maybeSingle();
+    if (existing) {
+        await supabase.from('lurkreg_canal')
+            .update({ ultima_actividad: hoy })
+            .eq('usuario', username).eq('canal', canal);
+        return;
+    }
+    // Verificar user antes de crear
+    const { data: user } = await supabase
+        .from('usuarios').select('username').eq('username', username).limit(1);
+    if (!user || user.length === 0) return;
+    await supabase.from('lurkreg_canal')
+        .insert([{ usuario: username, canal: canal, ultima_actividad: hoy }]);
+}
+
+// Devuelve array de nombres de canales del user.
+async function getCanalesDelUsuario(username) {
+    const { data, error } = await supabase
+        .from('lurkreg_canal').select('canal').eq('usuario', username);
+    if (error) return [];
+    return (data || []).map(r => r.canal);
+}
+
+
+// Recalcula la observación global del user = MAX entre sus canales.
+// No recalcula puntos_actuales por canal; cada canal los mantiene en su propio row.
+async function recalcularObservacionNueva(username) {
+    // Para cada canal del user, calcular su puntos_actuales (con la lógica del ring buffer)
+    const { data: canales } = await supabase
+        .from('lurkreg_canal').select('*').eq('usuario', username);
+    if (!canales || canales.length === 0) return 0;
+    let max = 0;
+    for (const reg of canales) {
+        const v = reg.vigencia || 0;
+        let total21 = 0;
+        for (let i = 1; i <= 21; i++) total21 += reg['dia' + i] || 0;
+        let totalCanal;
+        if (v <= 20) {
+            totalCanal = total21;
+        } else {
+            const slotActual = ((v - 1) % 21) + 1;
+            const slotNext = (slotActual % 21) + 1;
+            const vActual = reg['dia' + slotActual] || 0;
+            const vNext = reg['dia' + slotNext] || 0;
+            totalCanal = total21 - Math.min(vActual, vNext);
+        }
+        totalCanal = Math.max(0, totalCanal);
+        if (totalCanal !== (reg.puntos_actuales || 0)) {
+            await supabase.from('lurkreg_canal')
+                .update({ puntos_actuales: totalCanal })
+                .eq('id', reg.id);
+        }
+        if (totalCanal > max) max = totalCanal;
+    }
+    await updateUsuario(username, { observacion: max });
+    // También sincronizamos lurkreg global (legacy) por si algo lo lee
+    await updateLurkReg(username, { puntos_actuales: max });
+    return max;
+}
+
+// Agrega puntos al slot de vigencia del canal actual.
+// No toca lurkv2; los contadores del día viven en lurkreg_canal.
+async function agregarPuntosObservacionNueva(username, canal, puntos) {
     if (!puntos || puntos === 0) return null;
-    let reg = await getLurkReg(username);
+    let reg = await getLurkRegCanal(username, canal);
     if (!reg) return null;
     if (!reg.vigencia || reg.vigencia === 0) {
-        // Primera vez que acumula puntos: arrancamos la ventana en vigencia 1
-        await updateLurkReg(username, { vigencia: 1 });
-        reg = await getLurkReg(username);
+        await updateLurkRegCanal(username, canal, { vigencia: 1 });
+        reg = await getLurkRegCanal(username, canal);
         if (!reg) return null;
     }
     const slotActual = 'dia' + (((reg.vigencia - 1) % 21) + 1);
     const valorActual = reg[slotActual] || 0;
-    await updateLurkReg(username, { [slotActual]: valorActual + puntos });
-    const v2 = await getLurkV2(username);
-    if (v2) {
-        await updateLurkV2(username, { puntos_hoy: (v2.puntos_hoy || 0) + puntos });
-    }
+    await updateLurkRegCanal(username, canal, { [slotActual]: valorActual + puntos });
     return await recalcularObservacionNueva(username);
 }
 
-// Avanza la vigencia (ring buffer)
-async function avanzarVigencia(username) {
-    const reg = await getLurkReg(username);
+// Avanza la vigencia del canal (ring buffer).
+async function avanzarVigencia(username, canal) {
+    const reg = await getLurkRegCanal(username, canal);
     if (!reg) return null;
     const nueva = (reg.vigencia || 0) + 1;
     const slotNuevo = 'dia' + (((nueva - 1) % 21) + 1);
-    await updateLurkReg(username, {
+    await updateLurkRegCanal(username, canal, {
         vigencia: nueva,
         [slotNuevo]: 0
     });
     return await recalcularObservacionNueva(username);
 }
-
-// Lee cuántos puntos tiene el usuario en el día en curso
-async function getPuntosDiaActual(username) {
-    const reg = await getLurkReg(username);
+// Lee cuántos puntos tiene el usuario en el día en curso del canal indicado.
+async function getPuntosDiaActual(username, canal) {
+    const reg = await getLurkRegCanal(username, canal);
     if (!reg || !reg.vigencia || reg.vigencia === 0) return 0;
     return reg['dia' + reg.vigencia] || 0;
 }
@@ -324,9 +395,12 @@ module.exports = {
     usuarioExiste,
     getCanal, getCanales, updateCanal, huboStreamEseDia,
     getCanalesActivos,
-    // Lurk nuevo
+    // Lurk viejo (legacy: se mantiene hasta Commit 4)
     getLurkV2, updateLurkV2,
     getLurkReg, updateLurkReg,
-    recalcularObservacionNueva, agregarPuntosObservacionNueva,
-    avanzarVigencia, getPuntosDiaActual
+    // Lurk por canal (nuevo)
+    getLurkRegCanal, updateLurkRegCanal, registrarUsuarioCanal, getCanalesDelUsuario,
+    recalcularObservacionNueva,
+    // Funciones con firma actualizada (reciben canal)
+    agregarPuntosObservacionNueva, avanzarVigencia, getPuntosDiaActual
 };

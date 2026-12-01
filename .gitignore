@@ -4,3 +4,9 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+oauth-result.json
+test-app-token.js
+test-emblem.js
+test-oauth.js
+test-send.js
+test-app-token-send.js
