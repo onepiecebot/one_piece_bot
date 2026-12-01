@@ -51,6 +51,11 @@ function descifrar(blob) {
     return dec.toString('utf8');
 }
 
+function fmtFecha(ts) {
+    if (!ts) return 'sin fecha';
+    return new Date(ts).toISOString().replace('T', ' ').substring(0, 16) + 'Z';
+}
+
 let tokensActuales = null; // { access_token, refresh_token, expires_at }
 
 async function guardarTokens(tokens) {
@@ -114,7 +119,7 @@ async function refrescarToken(refreshTokenActual) {
     // Guardar ANTES de devolver. Si falla, loguear crítico pero seguir con memoria.
     try {
         await guardarTokens(tokens);
-        console.log('💾 Tokens guardados en app_meta. Expira en ' + Math.floor(parsed.expires_in / 86400) + ' días.');
+        console.log('💾 Tokens guardados en app_meta. Expira en ' + Math.floor(parsed.expires_in / 86400) + ' días (' + fmtFecha(tokens.expires_at) + ').');
     } catch (e) {
         console.error('❌ CRÍTICO: refresh OK pero no se pudo guardar en app_meta:', e.message);
     }
@@ -126,18 +131,15 @@ async function inicializarTokens() {
     console.log('🔑 Inicializando tokens...');
     let tokens = await cargarTokensDeDB();
 
-    if (tokens) {
-        const restanteMs = tokens.expires_at - Date.now();
-        console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 86400000).toFixed(1) + ' días.');
-        if (restanteMs <= 24 * 3600 * 1000) {
-            console.log('⏳ Token con menos de 24h → refrescando...');
-            tokens = await refrescarToken(tokens.refresh_token);
-        }
-    } else {
-        console.log('🔑 app_meta vacía → seed con OPD_REFRESH_TOKEN');
-        const seed = process.env.OPD_REFRESH_TOKEN;
-        if (!seed) throw new Error('No hay tokens en app_meta y falta OPD_REFRESH_TOKEN');
-        tokens = await refrescarToken(seed);
+    if (!tokens) {
+        throw new Error('app_meta vacía. Corré seed-app-meta.js local para sembrar el refresh_token inicial.');
+    }
+
+    const restanteMs = tokens.expires_at - Date.now();
+    console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 86400000).toFixed(1) + ' días (' + fmtFecha(tokens.expires_at) + ').');
+    if (restanteMs <= 24 * 3600 * 1000) {
+        console.log('⏳ Token con menos de 24h → refrescando...');
+        tokens = await refrescarToken(tokens.refresh_token);
     }
 
     tokensActuales = tokens;
@@ -164,7 +166,7 @@ async function refrescarSiHaceFalta() {
             client.opts.identity.password = 'oauth:' + nuevos.access_token;
             client.disconnect();
             await client.connect();
-            console.log('🔄 tmi.js reconectado con token fresco.');
+            console.log('🔄 tmi.js reconectado con token fresco. Nuevo vencimiento: ' + fmtFecha(nuevos.expires_at) + '.');
         } catch (e) {
             console.error('❌ Error reconectando tmi.js:', e.message);
         }
