@@ -52,6 +52,7 @@ function descifrar(blob) {
 }
 
 function fmtFecha(ts) {
+    if (ts === 0) return 'seed (0)';
     if (!ts) return 'sin fecha';
     return new Date(ts).toISOString().replace('T', ' ').substring(0, 16) + 'Z';
 }
@@ -136,8 +137,8 @@ async function inicializarTokens() {
     }
 
     const restanteMs = tokens.expires_at - Date.now();
-    console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 86400000).toFixed(1) + ' días (' + fmtFecha(tokens.expires_at) + ').');
-    if (restanteMs <= 24 * 3600 * 1000) {
+    console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 3600000).toFixed(1) + ' horas (' + fmtFecha(tokens.expires_at) + ').');
+    if (restanteMs <= 3600 * 1000) {
         console.log('⏳ Token con menos de 24h → refrescando...');
         tokens = await refrescarToken(tokens.refresh_token);
     }
@@ -154,9 +155,9 @@ function getAccessToken() {
 async function refrescarSiHaceFalta() {
     if (!tokensActuales) return;
     const restanteMs = tokensActuales.expires_at - Date.now();
-    if (restanteMs > 24 * 3600 * 1000) return;
+    if (restanteMs > 3600 * 1000) return;
 
-    console.log('⏳ Token con menos de 24h → refrescando (timer)...');
+    console.log('⏳ Token con menos de 1h → refrescando (timer)...');
     try {
         const nuevos = await refrescarToken(tokensActuales.refresh_token);
         tokensActuales = nuevos;
