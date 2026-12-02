@@ -145,6 +145,8 @@ async function inicializarTokens() {
 
     tokensActuales = tokens;
     console.log('✅ Tokens listos.');
+
+    await inicializarAppToken();
 }
 
 function getAccessToken() {
@@ -2741,56 +2743,130 @@ async function sendWhisper(toUserId, message, forzarSusurro) {
 let appTokenCache = { token: null, expiresAt: 0 };
 let appTokenPromise = null;
 
+async function pedirAppToken() {
+    const clientId = process.env.OPD_CLIENT_ID;
+    const clientSecret = process.env.OPD_CLIENT_SECRET;
+    if (!clientId || !clientSecret) {
+        throw new Error('Faltan OPD_CLIENT_ID / OPD_CLIENT_SECRET en el entorno');
+    }
+    const params = new URLSearchParams();
+    params.append('client_id', clientId);
+    params.append('client_secret', clientSecret);
+    params.append('grant_type', 'client_credentials');
+    const body = params.toString();
+    const resp = await new Promise((resolve, reject) => {
+        const req = https.request({
+            hostname: 'id.twitch.tv', port: 443, path: '/oauth2/token', method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }
+        }, (res) => {
+            let data = '';
+            res.on('data', c => data += c);
+            res.on('end', () => resolve({ status: res.statusCode, body: data }));
+        });
+        req.on('error', reject);
+        req.write(body);
+        req.end();
+    });
+    if (resp.status !== 200) throw new Error('AppToken HTTP ' + resp.status + ': ' + resp.body.substring(0, 200));
+    const parsed = JSON.parse(resp.body);
+    if (!parsed.access_token) throw new Error('AppToken sin access_token');
+    return {
+        access_token: parsed.access_token,
+        expires_at: Date.now() + (parsed.expires_in * 1000)
+    };
+}
+
+async function guardarAppToken(tokens) {
+    const blob = cifrar(JSON.stringify(tokens));
+    const { error } = await supabase.from('app_meta').upsert({
+        id: 'app',
+        enc_data: blob,
+        updated_at: new Date().toISOString()
+    });
+    if (error) throw new Error('Error guardando app token en app_meta: ' + error.message);
+}
+
+async function cargarAppTokenDeDB() {
+    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'app').maybeSingle();
+    if (error) { console.error('Error leyendo app_meta (app):', error.message); return null; }
+    if (!data || !data.enc_data) return null;
+    try {
+        return JSON.parse(descifrar(data.enc_data));
+    } catch (e) {
+        console.error('❌ Error descifrando app_meta (app):', e.message);
+        return null;
+    }
+}
+
+async function avisarAppTokenRenovado(app) {
+    try {
+        const dueño = await getUsuario(DUEÑO);
+        if (dueño && dueño.twitch_user_id) {
+            const días = ((app.expires_at - Date.now()) / 86400000).toFixed(1);
+            const msg = '🔑 App token renovado. Vence ' + fmtFecha(app.expires_at) + ' (' + días + ' días).';
+            await sendWhisper(dueño.twitch_user_id, msg, true);
+            console.log('📩 Aviso de app token enviado al dueño.');
+        }
+    } catch (e) {
+        console.error('Error avisando app token renovado:', e.message);
+    }
+}
+
+async function inicializarAppToken() {
+    console.log('🔑 Inicializando app token...');
+    let app = await cargarAppTokenDeDB();
+    const restanteMs = app ? (app.expires_at - Date.now()) : -1;
+    if (!app || restanteMs <= 24 * 3600 * 1000) {
+        const motivo = !app ? 'no hay en app_meta' : (restanteMs <= 0 ? 'ya venció' : 'faltan ≤ 24h');
+        console.log('⏳ App token ' + motivo + ' → pidiendo uno nuevo...');
+        app = await pedirAppToken();
+        try {
+            await guardarAppToken(app);
+            console.log('💾 App token guardado en app_meta. Expira en ' + ((app.expires_at - Date.now()) / 86400000).toFixed(1) + ' días (' + fmtFecha(app.expires_at) + ').');
+            await avisarAppTokenRenovado(app);
+        } catch (e) {
+            console.error('❌ CRÍTICO: app token OK pero no se pudo guardar en app_meta:', e.message);
+        }
+    } else {
+        console.log('🔑 App token cargado de app_meta. Expira en ' + (restanteMs / 86400000).toFixed(1) + ' días (' + fmtFecha(app.expires_at) + ').');
+    }
+    appTokenCache = { token: app.access_token, expiresAt: app.expires_at };
+    console.log('✅ App token listo.');
+}
+
+async function renovarAppTokenSiHaceFalta() {
+    if (!appTokenCache.token) return;
+    const restanteMs = appTokenCache.expiresAt - Date.now();
+    if (restanteMs > 24 * 3600 * 1000) return;
+    console.log('⏳ App token con menos de 24h (o vencido) → renovando (timer)...');
+    try {
+        const nuevo = await pedirAppToken();
+        try {
+            await guardarAppToken(nuevo);
+            console.log('💾 App token guardado. Expira en ' + ((nuevo.expires_at - Date.now()) / 86400000).toFixed(1) + ' días (' + fmtFecha(nuevo.expires_at) + ').');
+            await avisarAppTokenRenovado(nuevo);
+        } catch (e) {
+            console.error('❌ CRÍTICO: app token renovado pero no se pudo guardar:', e.message);
+        }
+        appTokenCache = { token: nuevo.access_token, expiresAt: nuevo.expires_at };
+    } catch (e) {
+        console.error('❌ Error renovando app token:', e.message);
+    }
+}
+
 function getAppToken() {
     if (appTokenCache.token && Date.now() < appTokenCache.expiresAt - 5 * 60 * 1000) {
         return Promise.resolve(appTokenCache.token);
     }
+    // Fallback: pedir uno (solo si no se inicializó o si el cache venció justo)
     if (appTokenPromise) return appTokenPromise;
-    appTokenPromise = new Promise((resolve, reject) => {
-        const clientId = process.env.OPD_CLIENT_ID;
-        const clientSecret = process.env.OPD_CLIENT_SECRET;
-        if (!clientId || !clientSecret) {
-            appTokenPromise = null;
-            return reject(new Error('Faltan OPD_CLIENT_ID / OPD_CLIENT_SECRET en el entorno'));
-        }
-        const params = new URLSearchParams();
-        params.append('client_id', clientId);
-        params.append('client_secret', clientSecret);
-        params.append('grant_type', 'client_credentials');
-        const body = params.toString();
-        const req = https.request({
-            hostname: 'id.twitch.tv',
-            port: 443,
-            path: '/oauth2/token',
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Content-Length': Buffer.byteLength(body)
-            }
-        }, (res) => {
-            let data = '';
-            res.on('data', c => data += c);
-            res.on('end', () => {
-                appTokenPromise = null;
-                if (res.statusCode !== 200) {
-                    return reject(new Error('AppToken HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
-                }
-                try {
-                    const parsed = JSON.parse(data);
-                    if (!parsed.access_token) return reject(new Error('AppToken sin access_token'));
-                    appTokenCache = {
-                        token: parsed.access_token,
-                        expiresAt: Date.now() + (parsed.expires_in * 1000)
-                    };
-                    resolve(parsed.access_token);
-                } catch (e) {
-                    reject(new Error('AppToken JSON inválido: ' + e.message));
-                }
-            });
-        });
-        req.on('error', (e) => { appTokenPromise = null; reject(e); });
-        req.write(body);
-        req.end();
+    appTokenPromise = pedirAppToken().then((t) => {
+        appTokenPromise = null;
+        appTokenCache = { token: t.access_token, expiresAt: t.expires_at };
+        return t.access_token;
+    }).catch((e) => {
+        appTokenPromise = null;
+        throw e;
     });
     return appTokenPromise;
 }
@@ -5202,6 +5278,8 @@ async function iniciar() {
     secuenciaArranque();
     setInterval(refrescarSiHaceFalta, 60 * 60 * 1000);
     console.log('⏰ Timer de refresh de tokens activo (cada 1h).');
+    setInterval(renovarAppTokenSiHaceFalta, 24 * 60 * 60 * 1000);
+    console.log('⏰ Timer de refresh de app token activo (cada 24h).');
     console.log('Bot escuchando...');
 }
 iniciar();
