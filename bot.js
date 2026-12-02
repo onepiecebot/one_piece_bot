@@ -70,11 +70,11 @@ async function guardarTokens(tokens) {
 }
 
 async function cargarTokensDeDB() {
-    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'main').maybeSingle();
+    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'main').limit(1);
     if (error) { console.error('Error leyendo app_meta:', error.message); return null; }
-    if (!data || !data.enc_data) return null;
+    if (!data || data.length === 0 || !data[0].enc_data) return null;
     try {
-        return JSON.parse(descifrar(data.enc_data));
+        return JSON.parse(descifrar(data[0].enc_data));
     } catch (e) {
         console.error('❌ Error descifrando app_meta:', e.message);
         return null;
@@ -2787,11 +2787,11 @@ async function guardarAppToken(tokens) {
 }
 
 async function cargarAppTokenDeDB() {
-    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'app').maybeSingle();
+    const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'app').limit(1);
     if (error) { console.error('Error leyendo app_meta (app):', error.message); return null; }
-    if (!data || !data.enc_data) return null;
+    if (!data || data.length === 0 || !data[0].enc_data) return null;
     try {
-        return JSON.parse(descifrar(data.enc_data));
+        return JSON.parse(descifrar(data[0].enc_data));
     } catch (e) {
         console.error('❌ Error descifrando app_meta (app):', e.message);
         return null;
