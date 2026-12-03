@@ -4132,6 +4132,7 @@ async function handleWhisper(event) {
 
         const recompensaReal = await getRecompensaReal(user);
         await updateUsuario(username, { recompensa_publica: recompensaReal });
+        await actualizarRangosRecompensa(username);
         const rangoRecS = await getRangoRecompensa(username);
         let sufijoRangoS = '';
         if (rangoRecS) sufijoRangoS = ' | ' + getEmojiRango(rangoRecS) + ' ' + getNombreRango(rangoRecS);
@@ -4143,7 +4144,7 @@ async function handleWhisper(event) {
             '👁️ ' + rangoObs.nombre + ' (' + (user.observacion || 0) + ') ' + rangoObs.emoji,
             '⚜️ ' + rangoConq.nombre + ' (' + Math.floor(user.conquistador || 0) + ') ' + rangoConq.emoji,
             opTxt,
-            '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min' + (canalInfoActivo ? ' @ ' + canalInfoActivo : '') + ')',
+            '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min)',
             estadoExplorar,
             '⚔️ Duelos ' + duelosHoy + '/10',
             '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS + faccionDisplayS
