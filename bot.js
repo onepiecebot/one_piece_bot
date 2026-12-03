@@ -139,7 +139,7 @@ async function inicializarTokens() {
     const restanteMs = tokens.expires_at - Date.now();
     console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 3600000).toFixed(1) + ' horas (' + fmtFecha(tokens.expires_at) + ').');
     if (restanteMs <= 3600 * 1000) {
-        console.log('⏳ Token con menos de 24h → refrescando...');
+        console.log('⏳ Token con menos de 1h → refrescando...');
         tokens = await refrescarToken(tokens.refresh_token);
     }
 
@@ -323,7 +323,8 @@ const COMANDOS_CON_USUARIO = [
     '!exploracionpendiente', '!duelopendiente',
     '!observacion', '!personaje',
     '!coliseo',
-    '!basico', '!susurrame'
+    '!basico', '!susurrame',
+    '!pirata', '!marino'
 ];
 
 // Comandos que funcionan también por chat en op_d_bot (redirigidos al handler de susurro).
@@ -342,7 +343,8 @@ const COMANDOS_SUSURRO_EN_OP_D_BOT = [
     '!personaje',
     '!ayuda', '!ayudachat', '!ayudasusurro', '!ayudaop',
     '!testwhisper',
-    '!infoop'
+    '!infoop',
+    '!pirata', '!marino'
 ];
 
 // Comandos que el bot reconoce. Solo estos se loguean en el chat.
@@ -354,7 +356,8 @@ const COMANDOS_DEL_BOT = new Set([
     '!deploylisto',
     '!perder',
     '!deploy', '!dep',
-    '!deplis'
+    '!deplis',
+    '!unir', '!expulsar'
 ]);
 
 // ============================================
@@ -1011,21 +1014,95 @@ const UMBRAL_YONKO = 3000000000;       // $3B
 const UMBRAL_SHICHIBUKAI = 1000000000;  // $1B
 const UMBRAL_SUPERNOVA = 300000000;    // $300M
 const RANKING_SLOTS_MAX = 22;          // 4 yonko + 7 shichibukai + 11 supernova
+// Marina — umbrales y slots (paralelos a piratas)
+const UMBRAL_CAPITAN = 100000000;         // $100M
+const UMBRAL_VICEALMIRANTE = 1000000000;  // $1B
+const UMBRAL_ALMIRANTE = 3000000000;      // $3B
+const UMBRAL_ALMIRANTE_FLOTA = 5000000000; // $5B
+const MARINA_SLOTS_CAPITAN = 8;
+const MARINA_SLOTS_VICEALMIRANTE = 5;
+const MARINA_SLOTS_ALMIRANTE = 3;
+const MARINA_SLOTS_ALMIRANTE_FLOTA = 1;
 
 // Rangos por recompensa (Yonko / Shichibukai / Supernova)
+function calcularFilasPirata(data) {
+    if (!data || data.length === 0) return [];
+    const yonkos = [];
+    const shichibukais = [];
+    const supernovas = [];
+    let pool = [...data];
+    for (const u of pool) {
+        if (yonkos.length >= 4) break;
+        if (u.recompensa_publica > UMBRAL_YONKO) yonkos.push(u.username);
+    }
+    pool = pool.filter(u => !yonkos.includes(u.username));
+    for (const u of pool) {
+        if (shichibukais.length >= 7) break;
+        if (u.recompensa_publica > UMBRAL_SHICHIBUKAI) shichibukais.push(u.username);
+    }
+    pool = pool.filter(u => !shichibukais.includes(u.username));
+    for (const u of pool) {
+        if (supernovas.length >= 11) break;
+        if (u.recompensa_publica > UMBRAL_SUPERNOVA) supernovas.push(u.username);
+    }
+    const rec = {};
+    for (const u of data) rec[u.username] = u.recompensa_publica;
+    return [
+        ...yonkos.map(u => ({ username: u, rango: 'yonko', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
+        ...shichibukais.map(u => ({ username: u, rango: 'shichibukai', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
+        ...supernovas.map(u => ({ username: u, rango: 'supernova', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' }))
+    ];
+}
+
+function calcularFilasMarina(data) {
+    if (!data || data.length === 0) return [];
+    const almirantesFlota = [];
+    const almirantes = [];
+    const vicealmirantes = [];
+    const capitanes = [];
+    let pool = [...data];
+    for (const u of pool) {
+        if (almirantesFlota.length >= MARINA_SLOTS_ALMIRANTE_FLOTA) break;
+        if (u.recompensa_publica > UMBRAL_ALMIRANTE_FLOTA) almirantesFlota.push(u.username);
+    }
+    pool = pool.filter(u => !almirantesFlota.includes(u.username));
+    for (const u of pool) {
+        if (almirantes.length >= MARINA_SLOTS_ALMIRANTE) break;
+        if (u.recompensa_publica > UMBRAL_ALMIRANTE) almirantes.push(u.username);
+    }
+    pool = pool.filter(u => !almirantes.includes(u.username));
+    for (const u of pool) {
+        if (vicealmirantes.length >= MARINA_SLOTS_VICEALMIRANTE) break;
+        if (u.recompensa_publica > UMBRAL_VICEALMIRANTE) vicealmirantes.push(u.username);
+    }
+    pool = pool.filter(u => !vicealmirantes.includes(u.username));
+    for (const u of pool) {
+        if (capitanes.length >= MARINA_SLOTS_CAPITAN) break;
+        if (u.recompensa_publica > UMBRAL_CAPITAN) capitanes.push(u.username);
+    }
+    const rec = {};
+    for (const u of data) rec[u.username] = u.recompensa_publica;
+    return [
+        ...almirantesFlota.map(u => ({ username: u, rango: 'almirante_flota', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...almirantes.map(u => ({ username: u, rango: 'almirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...vicealmirantes.map(u => ({ username: u, rango: 'vicealmirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...capitanes.map(u => ({ username: u, rango: 'capitan', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' }))
+    ];
+}
+
 async function actualizarRangosRecompensa(usernameDisparador) {
-    // PASO 1: leer al disparador (1 query por PK)
+    // PASO 1: leer al disparador (recompensa + facción)
     let disparadorEstaEnRanking = false;
     let disparadorRecompensa = 0;
+    let disparadorFaccion = 'pirata';
     if (usernameDisparador) {
         const { data: u } = await supabase
             .from('usuarios')
-            .select('recompensa_publica')
+            .select('recompensa_publica, faccion_tipo')
             .eq('username', usernameDisparador)
             .maybeSingle();
         disparadorRecompensa = (u && u.recompensa_publica) || 0;
-
-        // PASO 2: ¿ya está en el ranking? (1 query por PK)
+        disparadorFaccion = (u && u.faccion_tipo) || 'pirata';
         const { data: r } = await supabase
             .from('ranking_recompensa')
             .select('username')
@@ -1034,83 +1111,57 @@ async function actualizarRangosRecompensa(usernameDisparador) {
         disparadorEstaEnRanking = !!r;
     }
 
-    // PASO 3: skip temprano — no está en ranking y no llega al piso absoluto
-    if (usernameDisparador && !disparadorEstaEnRanking && disparadorRecompensa < UMBRAL_SUPERNOVA) {
+    // PASO 2: skip temprano según piso de su facción
+    const pisoDisparador = disparadorFaccion === 'marina' ? UMBRAL_CAPITAN : UMBRAL_SUPERNOVA;
+    if (usernameDisparador && !disparadorEstaEnRanking && disparadorRecompensa < pisoDisparador) {
         return null;
     }
 
-    // PASO 4: leer el ranking actual completo
+    // PASO 3: leer ranking actual completo
     const { data: rankingActual } = await supabase
         .from('ranking_recompensa')
-        .select('username, rango, recompensa_publica')
+        .select('username, rango, recompensa_publica, faccion_tipo')
         .order('recompensa_publica', { ascending: false });
     const rankingActualArr = rankingActual || [];
 
-    // PASO 5: skips por slots/minActual (solo si el disparador no está en el ranking)
-    if (usernameDisparador && !disparadorEstaEnRanking) {
-        const haySlotsLibres = rankingActualArr.length < RANKING_SLOTS_MAX;
-        if (!haySlotsLibres) {
-            const minActual = rankingActualArr[rankingActualArr.length - 1].recompensa_publica || 0;
-            if (disparadorRecompensa <= minActual) return null;
-        }
-    }
-
-    // PASO 6: recalcular candidatos (LIMIT 22, era 60)
-    const { data } = await supabase
+    // PASO 4: candidatos piratas
+    const { data: dataPirata } = await supabase
         .from('usuarios')
         .select('username, recompensa_publica')
+        .eq('faccion_tipo', 'pirata')
         .gte('recompensa_publica', UMBRAL_SUPERNOVA)
         .order('recompensa_publica', { ascending: false })
         .limit(RANKING_SLOTS_MAX);
 
-    if (!data || data.length === 0) {
-        if (rankingActualArr.length === 0) return [];
-        await supabase.from('ranking_recompensa').delete().neq('username', '___imposible___');
-        return [];
-    }
+    // PASO 5: candidatos marinos
+    const totalSlotsMarina = MARINA_SLOTS_CAPITAN + MARINA_SLOTS_VICEALMIRANTE + MARINA_SLOTS_ALMIRANTE + MARINA_SLOTS_ALMIRANTE_FLOTA;
+    const { data: dataMarina } = await supabase
+        .from('usuarios')
+        .select('username, recompensa_publica')
+        .eq('faccion_tipo', 'marina')
+        .gte('recompensa_publica', UMBRAL_CAPITAN)
+        .order('recompensa_publica', { ascending: false })
+        .limit(totalSlotsMarina);
 
-    const yonkos = [];
-    const shichibukais = [];
-    const supernovas = [];
-    let pool = [...data];
-    // Yonko: top 4, > $3B
-    for (const u of pool) {
-        if (yonkos.length >= 4) break;
-        if (u.recompensa_publica > UMBRAL_YONKO) yonkos.push(u.username);
-    }
-    pool = pool.filter(u => !yonkos.includes(u.username));
-    // Shichibukai: top 7, > $1B
-    for (const u of pool) {
-        if (shichibukais.length >= 7) break;
-        if (u.recompensa_publica > UMBRAL_SHICHIBUKAI) shichibukais.push(u.username);
-    }
-    pool = pool.filter(u => !shichibukais.includes(u.username));
-    // Supernova: top 11, > $300M
-    for (const u of pool) {
-        if (supernovas.length >= 11) break;
-        if (u.recompensa_publica > UMBRAL_SUPERNOVA) supernovas.push(u.username);
-    }
+    // PASO 6: calcular filas
+    const rowsPirata = calcularFilasPirata(dataPirata || []);
+    const rowsMarina = calcularFilasMarina(dataMarina || []);
+    const rows = [...rowsPirata, ...rowsMarina];
 
-    const recompensaPorUser = {};
-    for (const u of data) recompensaPorUser[u.username] = u.recompensa_publica;
-    const rows = [
-        ...yonkos.map(u => ({ username: u, rango: 'yonko', recompensa_publica: recompensaPorUser[u] || 0 })),
-        ...shichibukais.map(u => ({ username: u, rango: 'shichibukai', recompensa_publica: recompensaPorUser[u] || 0 })),
-        ...supernovas.map(u => ({ username: u, rango: 'supernova', recompensa_publica: recompensaPorUser[u] || 0 }))
-    ];
-
-    // PASO 7: skip de escritura si el ranking no cambió
+    // PASO 7: skip de escritura si no cambió
     const mapActual = {};
-    for (const r of rankingActualArr) mapActual[r.username] = r.rango + '|' + Number(r.recompensa_publica || 0);
+    for (const r of rankingActualArr) mapActual[r.username] = r.rango + '|' + r.faccion_tipo + '|' + Number(r.recompensa_publica || 0);
     const mapNuevo = {};
-    for (const r of rows) mapNuevo[r.username] = r.rango + '|' + Number(r.recompensa_publica || 0);
+    for (const r of rows) mapNuevo[r.username] = r.rango + '|' + r.faccion_tipo + '|' + Number(r.recompensa_publica || 0);
     const mismoTamano = Object.keys(mapActual).length === Object.keys(mapNuevo).length;
     const todoIgual = mismoTamano && Object.keys(mapNuevo).every(k => mapActual[k] === mapNuevo[k]);
     if (todoIgual) return rows;
 
     // PASO 8: escribir (solo si cambió)
     await supabase.from('ranking_recompensa').delete().neq('username', '___imposible___');
-    await supabase.from('ranking_recompensa').insert(rows);
+    if (rows.length > 0) {
+        await supabase.from('ranking_recompensa').insert(rows);
+    }
     return rows;
 }
 
@@ -1124,6 +1175,10 @@ function getEmojiRango(rango) {
     if (rango === 'yonko') return '🏴‍☠️👑';
     if (rango === 'shichibukai') return '🏴‍☠️⚔️🌊';
     if (rango === 'supernova') return '🏴‍☠️💫';
+    if (rango === 'almirante_flota') return '⚓🎖️';
+    if (rango === 'almirante') return '⚓🥇';
+    if (rango === 'vicealmirante') return '⚓⚔️';
+    if (rango === 'capitan') return '⚓🌟';
     return '';
 }
 
@@ -1131,7 +1186,102 @@ function getNombreRango(rango) {
     if (rango === 'yonko') return 'Yonko';
     if (rango === 'shichibukai') return 'Shichibukai';
     if (rango === 'supernova') return 'Supernova';
+    if (rango === 'almirante_flota') return 'Almirante de Flota';
+    if (rango === 'almirante') return 'Almirante';
+    if (rango === 'vicealmirante') return 'Vicealmirante';
+    if (rango === 'capitan') return 'Capitán';
     return '';
+}
+
+async function getFaccionDisplay(user, rangoRec) {
+    if (!user) return '';
+    if (user.faccion_tipo === 'marina') {
+        if (!rangoRec) return ' | ⚓ Recluta';
+        return '';
+    }
+    // pirata
+    if (!rangoRec) return '';
+    if (!user.faccion_canal) return '';
+    const { data } = await supabase.from('canales').select('apodo_faccion').eq('canal', user.faccion_canal).maybeSingle();
+    if (data && data.apodo_faccion) return ' | ' + data.apodo_faccion;
+    return '';
+}
+
+async function esStreamer(username) {
+    const { data } = await supabase.from('canales').select('canal').eq('canal', username).maybeSingle();
+    return !!data;
+}
+
+async function procesarPirata(username, displayName, fromUserId, esSusurro, chatChannel, args) {
+    const responder = async (msg) => {
+        if (esSusurro) await sendWhisper(fromUserId, msg);
+        else client.say(chatChannel, msg);
+    };
+    const user = await getUsuario(username);
+    if (!user) {
+        await responder('❌ Primero usá !op o !infoop para registrarte, después volvé.');
+        return;
+    }
+    if (await esStreamer(username)) {
+        await responder('🏴‍☠️ Sos capitán, no podés cambiar de facción.');
+        return;
+    }
+    let canalDestino = null;
+    if (args[1]) {
+        canalDestino = args[1].toLowerCase().trim();
+        const canalDb = await getCanal(canalDestino);
+        if (!canalDb) {
+            await responder('❌ El canal "' + canalDestino + '" no existe.');
+            return;
+        }
+        if (!canalDb.bot_activo) {
+            await responder('❌ El canal "' + canalDestino + '" no tiene el bot activo.');
+            return;
+        }
+    }
+    if (user.faccion_tipo === 'pirata' && (user.faccion_canal || null) === canalDestino) {
+        const donde = canalDestino ? ('pirata de ' + canalDestino) : 'pirata libre';
+        await responder('🏴‍☠️ Ya sos ' + donde + '.');
+        return;
+    }
+    await updateUsuario(username, { faccion_tipo: 'pirata', faccion_canal: canalDestino });
+    await actualizarRangosRecompensa(username);
+    const donde = canalDestino ? ('pirata de ' + canalDestino) : 'pirata libre';
+    await responder('🏴‍☠️ Ahora sos ' + donde + '.');
+}
+
+async function procesarMarino(username, displayName, fromUserId, esSusurro, chatChannel) {
+    const responder = async (msg) => {
+        if (esSusurro) await sendWhisper(fromUserId, msg);
+        else client.say(chatChannel, msg);
+    };
+    const user = await getUsuario(username);
+    if (!user) {
+        await responder('❌ Primero usá !op o !infoop para registrarte, después volvé.');
+        return;
+    }
+    if (await esStreamer(username)) {
+        await responder('⚓ Sos capitán, no podés cambiar de facción.');
+        return;
+    }
+    if (user.faccion_tipo === 'marina') {
+        await responder('⚓ Maquina... Ya estás en la marina...');
+        return;
+    }
+    if (cooldowns['marino_' + username] && Date.now() - cooldowns['marino_' + username] < 60 * 1000) {
+        await responder('⏳ Esperá un minuto antes de volver a pedir.');
+        return;
+    }
+    cooldowns['marino_' + username] = Date.now();
+    try {
+        const dueño = await getUsuario(DUEÑO);
+        if (dueño && dueño.twitch_user_id) {
+            await sendWhisper(dueño.twitch_user_id, '⚓ @' + username + ' quiere ser marino. Usá !unir ' + username + ' para aprobarlo.', true);
+        }
+    } catch (e) {
+        console.error('Error avisando al dueño sobre marino:', e);
+    }
+    await responder('⚓ Tu solicitud fue enviada. Esperá su aprobación.');
 }
 
 // ============================================
@@ -3531,6 +3681,15 @@ async function handleWhisper(event) {
     }
     if (command === '!ayudasusurro') { await sendWhisper(fromUserId, AYUDA_SUSURRO); return; }
 
+    if (command === '!pirata') {
+        await procesarPirata(username, fromUserLogin, fromUserId, true, null, args);
+        return;
+    }
+    if (command === '!marino') {
+        await procesarMarino(username, fromUserLogin, fromUserId, true, null);
+        return;
+    }
+
     // !ayuda <tema>
     if (command === '!ayuda' && args[1]) {
         const tema = normalizarComando(args[1]);
@@ -3732,6 +3891,71 @@ async function handleWhisper(event) {
         return;
     }
 
+    // !unir (solo dueño, solo por susurro)
+    if (command === '!unir') {
+        if (username !== DUEÑO) {
+            await sendWhisper(fromUserId, '❌ No tenés permiso para usar este comando.');
+            return;
+        }
+        if (args.length < 2) {
+            await sendWhisper(fromUserId, 'Uso: !unir <usuario>');
+            return;
+        }
+        const targetUnir = args[1].replace('@', '').toLowerCase();
+        const targetUnirUser = await getUsuario(targetUnir, false);
+        if (!targetUnirUser) {
+            await sendWhisper(fromUserId, '❌ @' + targetUnir + ' no existe.');
+            return;
+        }
+        if (targetUnirUser.faccion_tipo === 'marina') {
+            await sendWhisper(fromUserId, '⚓ @' + targetUnir + ' ya es marino.');
+            return;
+        }
+        if (await esStreamer(targetUnir)) {
+            await sendWhisper(fromUserId, '🏴‍☠️ @' + targetUnir + ' es streamer, no puede ser marino.');
+            return;
+        }
+        await updateUsuario(targetUnir, { faccion_tipo: 'marina', faccion_canal: null });
+        await actualizarRangosRecompensa(targetUnir);
+        if (targetUnirUser.twitch_user_id) {
+            await sendWhisper(targetUnirUser.twitch_user_id, '⚓ ¡Bienvenido a la Marina! El almirante te aprobó.', true);
+        }
+        await sendWhisper(fromUserId, '✅ @' + targetUnir + ' unido a la Marina.');
+        console.log('⚓ ' + username + ' unió a ' + targetUnir + ' a la Marina');
+        return;
+    }
+
+    // !expulsar (solo dueño, solo por susurro, solo marinos)
+    if (command === '!expulsar') {
+        if (username !== DUEÑO) {
+            await sendWhisper(fromUserId, '❌ No tenés permiso para usar este comando.');
+            return;
+        }
+        if (args.length < 2) {
+            await sendWhisper(fromUserId, 'Uso: !expulsar <usuario>');
+            return;
+        }
+        const targetExp = args[1].replace('@', '').toLowerCase();
+        const targetExpUser = await getUsuario(targetExp, false);
+        if (!targetExpUser) {
+            await sendWhisper(fromUserId, '❌ @' + targetExp + ' no existe.');
+            return;
+        }
+        if (targetExpUser.faccion_tipo !== 'marina') {
+            await sendWhisper(fromUserId, '❌ @' + targetExp + ' no es marino.');
+            return;
+        }
+        await updateUsuario(targetExp, { faccion_tipo: 'pirata', faccion_canal: null });
+        await actualizarRangosRecompensa(targetExp);
+        if (targetExpUser.twitch_user_id) {
+            await sendWhisper(targetExpUser.twitch_user_id, '⚓ Fuiste expulsado de la Marina. Ahora sos pirata libre.', true);
+        }
+        await sendWhisper(fromUserId, '✅ @' + targetExp + ' expulsado de la Marina. Ahora es pirata libre.');
+        console.log('⚓ ' + username + ' expulsó a ' + targetExp + ' de la Marina');
+        return;
+    }
+
+
     // !perder (solo dueño, solo por susurro, funciona aunque esté en coliseo)
     if (command === '!perder') {
         if (username !== DUEÑO) {
@@ -3910,7 +4134,8 @@ async function handleWhisper(event) {
         await updateUsuario(username, { recompensa_publica: recompensaReal });
         const rangoRecS = await getRangoRecompensa(username);
         let sufijoRangoS = '';
-        if (rangoRecS) sufijoRangoS = ' ' + getEmojiRango(rangoRecS) + ' ' + getNombreRango(rangoRecS);
+        if (rangoRecS) sufijoRangoS = ' | ' + getEmojiRango(rangoRecS) + ' ' + getNombreRango(rangoRecS);
+        const faccionDisplayS = await getFaccionDisplay(user, rangoRecS);
 
         const partes = [
             frutaTexto,
@@ -3921,7 +4146,7 @@ async function handleWhisper(event) {
             '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min' + (canalInfoActivo ? ' @ ' + canalInfoActivo : '') + ')',
             estadoExplorar,
             '⚔️ Duelos ' + duelosHoy + '/10',
-            '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS
+            '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS + faccionDisplayS
         ];
         const mensaje = partes.join(' | ');
         await sendWhisper(fromUserId, mensaje);
@@ -3946,7 +4171,8 @@ async function handleWhisper(event) {
         const rangoRecT = await getRangoRecompensa(target);
         let sufijoRangoT = '';
         if (rangoRecT) sufijoRangoT = ' | ' + getEmojiRango(rangoRecT) + ' ' + getNombreRango(rangoRecT);
-        await sendWhisper(fromUserId, '@' + target + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + (targetUser.recompensa_publica || 0).toLocaleString('es-AR') + sufijoRangoT);
+        const faccionDisplayT = await getFaccionDisplay(targetUser, rangoRecT);
+        await sendWhisper(fromUserId, '@' + target + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + (targetUser.recompensa_publica || 0).toLocaleString('es-AR') + sufijoRangoT + faccionDisplayT);
         return;
     }
 
@@ -4273,6 +4499,7 @@ async function handleWhisper(event) {
         '!testwhisper', '!ayuda', '!ayudaop', '!ayudachat', '!ayudasusurro', '!basico', '!susurrame',
         '!actualizacion', '!scan', '!agregarcanal', '!predeploy',
         '!deploy', '!dep', '!deploylisto', '!deplis', '!perder',
+        '!unir', '!expulsar',
         '!op', '!observacion', '!canaleson', '!personaje', '!infoop',
         '!fruta', '!comer', '!rechazar', '!si', '!no', '!pelear', '!huir', '!frutapendiente',
         '!explorar', '!facil', '!medio', '!dificil', '!continuar', '!retroceder', '!combatir', '!retirarse', '!exploracionpendiente',
@@ -4927,7 +5154,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
         }
     }
 
-    if (usaUsuario) {
+    if (usaUsuario && command !== '!pirata' && command !== '!marino') {
         try {
         // 1. Notificación pendiente del scheduler (evita reaplicar)
         const userP = await getUsuario(username);
@@ -5031,6 +5258,15 @@ async function procesarMensajeChat(channel, tags, message, self) {
         return;
     }
 
+    if (command === '!pirata') {
+        await procesarPirata(username, tags.username, null, false, channel, args);
+        return;
+    }
+    if (command === '!marino') {
+        await procesarMarino(username, tags.username, null, false, channel);
+        return;
+    }
+
     if (command === '!retar') {
         if (args.length < 2) { client.say(channel, '@' + tags.username + ' Uso: !retar @usuario'); return; }
         await procesarRetar(username, args[1], null, false, channel);
@@ -5101,7 +5337,8 @@ async function procesarMensajeChat(channel, tags, message, self) {
         const eConq = getRangoConquistador(user.conquistador || 0, supConq).emoji;
         let sufijoRango = '';
         if (rangoRec) sufijoRango = ' | ' + getEmojiRango(rangoRec) + ' ' + getNombreRango(rangoRec);
-        client.say(channel, '@' + username + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRango);
+        const faccionDisplay = await getFaccionDisplay(user, rangoRec);
+        client.say(channel, '@' + username + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRango + faccionDisplay);
         return;
     }
 
