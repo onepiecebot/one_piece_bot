@@ -10,3 +10,6 @@ test-emblem.js
 test-oauth.js
 test-send.js
 test-app-token-send.js
+test-.js
+sepbot.js
+_ds_chunks/

@@ -6,18 +6,36 @@ const { URLSearchParams } = require('url');
 const config = require('./config.js');
 const db = require('./database.js');
 const {
-    getUsuario, updateUsuario, supabase,
-    getTextoDuelo, getTextoExplorar, getHistorialH2H,
-    contarDuelosHoy, contarDuelosHoyEntre, fueRechazadoHoy,
-    crearDuelo, limpiarEventoDuelo,
-    completoExplorarHoy, getFechaHoy, getFechaOffset, getFechaNpc,
+    getUsuario,
+    updateUsuario,
+    supabase,
+    getTextoDuelo,
+    getTextoExplorar,
+    getHistorialH2H,
+    contarDuelosHoy,
+    contarDuelosHoyEntre,
+    fueRechazadoHoy,
+    crearDuelo,
+    limpiarEventoDuelo,
+    completoExplorarHoy,
+    getFechaHoy,
+    getFechaOffset,
     usuarioExiste,
-    getCanal, getCanales, updateCanal,
-    getLurkV2, updateLurkV2,
-    getLurkReg, updateLurkReg,
-    recalcularObservacionNueva, agregarPuntosObservacionNueva,
-    avanzarVigencia, getPuntosDiaActual,
-    getLurkRegCanal, updateLurkRegCanal, registrarUsuarioCanal, getCanalesDelUsuario
+    getCanal,
+    getCanales,
+    updateCanal,
+    getLurkV2,
+    updateLurkV2,
+    getLurkReg,
+    updateLurkReg,
+    recalcularObservacionNueva,
+    agregarPuntosObservacionNueva,
+    avanzarVigencia,
+    getPuntosDiaActual,
+    getLurkRegCanal,
+    updateLurkRegCanal,
+    registrarUsuarioCanal,
+    getCanalesDelUsuario,
 } = db;
 
 // ============================================
@@ -64,14 +82,17 @@ async function guardarTokens(tokens) {
     const { error } = await supabase.from('app_meta').upsert({
         id: 'main',
         enc_data: blob,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
     });
     if (error) throw new Error('Error guardando tokens en app_meta: ' + error.message);
 }
 
 async function cargarTokensDeDB() {
     const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'main').limit(1);
-    if (error) { console.error('Error leyendo app_meta:', error.message); return null; }
+    if (error) {
+        console.error('Error leyendo app_meta:', error.message);
+        return null;
+    }
     if (!data || data.length === 0 || !data[0].enc_data) return null;
     try {
         return JSON.parse(descifrar(data[0].enc_data));
@@ -94,14 +115,20 @@ async function refrescarToken(refreshTokenActual) {
     const body = params.toString();
 
     const resp = await new Promise((resolve, reject) => {
-        const req = https.request({
-            hostname: 'id.twitch.tv', port: 443, path: '/oauth2/token', method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }
-        }, (res) => {
-            let data = '';
-            res.on('data', c => data += c);
-            res.on('end', () => resolve({ status: res.statusCode, body: data }));
-        });
+        const req = https.request(
+            {
+                hostname: 'id.twitch.tv',
+                port: 443,
+                path: '/oauth2/token',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+            },
+            (res) => {
+                let data = '';
+                res.on('data', (c) => (data += c));
+                res.on('end', () => resolve({ status: res.statusCode, body: data }));
+            }
+        );
         req.on('error', reject);
         req.write(body);
         req.end();
@@ -114,13 +141,19 @@ async function refrescarToken(refreshTokenActual) {
     const tokens = {
         access_token: parsed.access_token,
         refresh_token: parsed.refresh_token || refreshTokenActual,
-        expires_at: Date.now() + (parsed.expires_in * 1000)
+        expires_at: Date.now() + parsed.expires_in * 1000,
     };
 
     // Guardar ANTES de devolver. Si falla, loguear crítico pero seguir con memoria.
     try {
         await guardarTokens(tokens);
-        console.log('💾 Tokens guardados en app_meta. Expira en ' + Math.floor(parsed.expires_in / 86400) + ' días (' + fmtFecha(tokens.expires_at) + ').');
+        console.log(
+            '💾 Tokens guardados en app_meta. Expira en ' +
+                Math.floor(parsed.expires_in / 86400) +
+                ' días (' +
+                fmtFecha(tokens.expires_at) +
+                ').'
+        );
     } catch (e) {
         console.error('❌ CRÍTICO: refresh OK pero no se pudo guardar en app_meta:', e.message);
     }
@@ -137,7 +170,9 @@ async function inicializarTokens() {
     }
 
     const restanteMs = tokens.expires_at - Date.now();
-    console.log('🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 3600000).toFixed(1) + ' horas (' + fmtFecha(tokens.expires_at) + ').');
+    console.log(
+        '🔑 Tokens cargados de app_meta. Expiran en ' + (restanteMs / 3600000).toFixed(1) + ' horas (' + fmtFecha(tokens.expires_at) + ').'
+    );
     if (restanteMs <= 3600 * 1000) {
         console.log('⏳ Token con menos de 1h → refrescando...');
         tokens = await refrescarToken(tokens.refresh_token);
@@ -167,7 +202,7 @@ async function refrescarSiHaceFalta() {
         // Reconectar tmi.js con el token nuevo
         try {
             client.opts.identity.password = 'oauth:' + nuevos.access_token;
-            client.disconnect();
+            client.disconnect().catch(() => {}); // si ya estaba desconectado, seguir igual
             await client.connect();
             console.log('🔄 tmi.js reconectado con token fresco. Nuevo vencimiento: ' + fmtFecha(nuevos.expires_at) + '.');
         } catch (e) {
@@ -193,15 +228,15 @@ const WEIGHTED_125 = [-3, -2, -2, -1, -1, -1, 0, 0, 0, +1, +1, +1, +2, +2];
 const WEIGHTED_150 = [-3, -3, -3, -3, -2, -2, -1, -1, -1, 0, 0, +1, +1, +2];
 const WEIGHTED_180 = [-3, -3, -3, -3, -3, -2, -2, -1, -1, 0, 0, +1, +1, +2];
 const TRAMOS_OP = [
-    { max: 40,       tipo: 'uniforme', vals: [1, 5],        nombre: 'No despertado' },
-    { max: 70,       tipo: 'uniforme', vals: [-1, 4],       nombre: 'Despertado' },
-    { max: 90,       tipo: 'uniforme', vals: [-2, 3],       nombre: 'Básico' },
-    { max: 110,      tipo: 'uniforme', vals: [-3, 4],       nombre: 'Avanzado' },
-    { max: 125,      tipo: 'uniforme', vals: [-3, 3],       nombre: 'Avanzado+' },
-    { max: 135,      tipo: 'weighted', vals: WEIGHTED_125,  nombre: 'Alto' },
-    { max: 150,      tipo: 'uniforme', vals: [-3, 2],       nombre: 'Alto+' },
-    { max: 180,      tipo: 'weighted', vals: WEIGHTED_150,  nombre: 'Tope' },
-    { max: Infinity, tipo: 'weighted', vals: WEIGHTED_180,  nombre: 'Tope180' }
+    { max: 40, tipo: 'uniforme', vals: [1, 5], nombre: 'No despertado' },
+    { max: 70, tipo: 'uniforme', vals: [-1, 4], nombre: 'Despertado' },
+    { max: 90, tipo: 'uniforme', vals: [-2, 3], nombre: 'Básico' },
+    { max: 110, tipo: 'uniforme', vals: [-3, 4], nombre: 'Avanzado' },
+    { max: 125, tipo: 'uniforme', vals: [-3, 3], nombre: 'Avanzado+' },
+    { max: 135, tipo: 'weighted', vals: WEIGHTED_125, nombre: 'Alto' },
+    { max: 150, tipo: 'uniforme', vals: [-3, 2], nombre: 'Alto+' },
+    { max: 180, tipo: 'weighted', vals: WEIGHTED_150, nombre: 'Tope' },
+    { max: Infinity, tipo: 'weighted', vals: WEIGHTED_180, nombre: 'Tope180' },
 ];
 
 const DUEÑO = 'fan_d_larana';
@@ -217,6 +252,7 @@ const DUELO_TIMEOUT_MS = 2 * 60 * 1000;
 // porque no son canales de streamer. Se agregan acá a medida que suman.
 const CANALES_CON_LURK = ['lenno_ap', 'pepeecr'];
 const LURK_MICRO_COOLDOWN_MS = 2 * 60 * 1000;
+const DEPLOY_COMPENSACION_MAX_MIN = 10; // tope de minutos de lurk que devuelve !deploylisto
 const LURK_LIVE_MINIMO = 90; // 1.5h: umbral mínimo para contar "día con stream"
 
 const NPC_VENTANA_MINUTOS = 10;
@@ -231,43 +267,79 @@ const COLISEO_BERRIES_POR_CONQ = 10000000; // $10M por punto de Conq arriesgado
 
 // Frutas meme (aparecen al fallar el sorteo, 40% de las veces)
 const MEMES_FRUTAS = [
-    { nombre: 'mandarina', emoji: '🍊',
-      comer: 'Mandarina consumida. Refrescante, la verdad.',
-      rechazar: 'Mandarina rechazada. ¿Y ahora quién te da vitamina C?' },
-    { nombre: 'banana', emoji: '🍌',
-      comer: 'Te comiste una banana. Potasio para los calambres, dicen.',
-      rechazar: 'Rechazaste la banana. Calambres te esperan.' },
-    { nombre: 'manzana', emoji: '🍎',
-      comer: 'Manzana consumida. Clásica y efectiva.',
-      rechazar: 'La manzana te miró y le dijiste no. Frío.' },
-    { nombre: 'pera', emoji: '🍐',
-      comer: 'Te comiste una pera. Fibra para el cuerpo.',
-      rechazar: 'Pera rechazada. Fibra perdida.' },
-    { nombre: 'uva', emoji: '🍇',
-      comer: 'Uva consumida. Poca cosa pero rica.',
-      rechazar: 'Uva rechazada. Antioxidantes perdidos.' },
-    { nombre: 'ananá', emoji: '🍍',
-      comer: 'Ananá al buche. Un lujo tropical.',
-      rechazar: 'Rechazaste el ananá. Dulce, pero no era el momento.' },
-    { nombre: 'tomate', emoji: '🍅',
-      comer: '¿Quién se come un tomate como si fuese una fruta común? ... Me das miedo.',
-      rechazar: 'Lo dejaste. Menos mal.' }
+    {
+        nombre: 'mandarina',
+        emoji: '🍊',
+        comer: 'Mandarina consumida. Refrescante, la verdad.',
+        rechazar: 'Mandarina rechazada. ¿Y ahora quién te da vitamina C?',
+    },
+    {
+        nombre: 'banana',
+        emoji: '🍌',
+        comer: 'Te comiste una banana. Potasio para los calambres, dicen.',
+        rechazar: 'Rechazaste la banana. Calambres te esperan.',
+    },
+    {
+        nombre: 'manzana',
+        emoji: '🍎',
+        comer: 'Manzana consumida. Clásica y efectiva.',
+        rechazar: 'La manzana te miró y le dijiste no. Frío.',
+    },
+    { nombre: 'pera', emoji: '🍐', comer: 'Te comiste una pera. Fibra para el cuerpo.', rechazar: 'Pera rechazada. Fibra perdida.' },
+    { nombre: 'uva', emoji: '🍇', comer: 'Uva consumida. Poca cosa pero rica.', rechazar: 'Uva rechazada. Antioxidantes perdidos.' },
+    {
+        nombre: 'ananá',
+        emoji: '🍍',
+        comer: 'Ananá al buche. Un lujo tropical.',
+        rechazar: 'Rechazaste el ananá. Dulce, pero no era el momento.',
+    },
+    {
+        nombre: 'tomate',
+        emoji: '🍅',
+        comer: '¿Quién se come un tomate como si fuese una fruta común? ... Me das miedo.',
+        rechazar: 'Lo dejaste. Menos mal.',
+    },
 ];
 
 // NPCs que NO salen como avistamiento (son de relleno)
 const NPCS_EXCLUIDOS_AVISTAMIENTO = [
-    'Cazarrecompensas Aprendiz', 'Marine Raso', 'Pirata Novato',
-    'Bandido De Caminos', 'Ladrón De Puerto',
-    'Borracho De Taberna', 'Pordiosero Del Puerto', 'Granjero Enfurecido',
-    'Contrabandista Torpe', 'Bandido Herido'
+    'Cazarrecompensas Aprendiz',
+    'Marine Raso',
+    'Pirata Novato',
+    'Bandido De Caminos',
+    'Ladrón De Puerto',
+    'Borracho De Taberna',
+    'Pordiosero Del Puerto',
+    'Granjero Enfurecido',
+    'Contrabandista Torpe',
+    'Bandido Herido',
 ];
 
+const NOMBRE_TWITCH = /^[a-z0-9_]{1,25}$/;
 const esDueño = (username) => username.toLowerCase() === DUEÑO;
 
 const cooldowns = {};
 const cooldownsLurk = {};
 const cooldownsCanaleson = {};
 const cooldownsOnOff = {};
+
+// ============================================
+// NOTIFICACIÓN DE ERRORES AL DUEÑO (una vez por origen por vida del proceso)
+// ============================================
+const erroresYaNotificados = new Set();
+async function reportarError(origen, err) {
+    const msg = (err && err.message) || String(err);
+    console.error('❌ [' + origen + '] ' + msg);
+    if (erroresYaNotificados.has(origen)) return;
+    erroresYaNotificados.add(origen);
+    try {
+        const dueño = await getUsuario(DUEÑO);
+        if (!dueño || !dueño.twitch_user_id) return;
+        await sendWhisper(dueño.twitch_user_id, '🚨 Error en ' + origen + ': ' + msg.slice(0, 200), true);
+    } catch (e) {
+        console.error('❌ Falló reportarError:', (e && e.message) || e);
+    }
+}
 
 // Estado de mantenimiento (se lee de bot_config al arrancar, se actualiza al !deploy/!deploylisto)
 let mantenimientoActivo = false;
@@ -276,12 +348,14 @@ let predeployActivo = false;
 async function cargarEstadoMantenimiento() {
     try {
         const { data } = await supabase.from('bot_config').select('valor').eq('clave', 'mantenimiento').maybeSingle();
-        mantenimientoActivo = (data && data.valor === 'true');
+        mantenimientoActivo = data && data.valor === 'true';
         console.log('🔧 Estado mantenimiento: ' + (mantenimientoActivo ? 'ACTIVO' : 'inactivo'));
         const { data: pd } = await supabase.from('bot_config').select('valor').eq('clave', 'predeploy').maybeSingle();
-        predeployActivo = (pd && pd.valor === 'true');
+        predeployActivo = pd && pd.valor === 'true';
         console.log('🔧 Estado predeploy: ' + (predeployActivo ? 'ACTIVO' : 'inactivo'));
-    } catch (e) { console.error('Error cargando mantenimiento:', e); }
+    } catch (e) {
+        console.error('Error cargando mantenimiento:', e);
+    }
 }
 
 async function setPredeploy(valor) {
@@ -303,8 +377,8 @@ async function setMantenimiento(valor) {
 }
 
 // Cache de PCF/recompensa por usuario (10s TTL). Evita repetir queries dentro del mismo comando.
-const pcfCache = {};      // { username: { data, timestamp } }
-const recompCache = {};   // { username: { data, timestamp } }
+const pcfCache = {}; // { username: { data, timestamp } }
+const recompCache = {}; // { username: { data, timestamp } }
 const PCF_RECOMP_CACHE_TTL = 10 * 1000;
 
 // Cuando un comando de susurro se tira en el chat de op_d_bot,
@@ -313,18 +387,46 @@ const contextoOpDBot = new AsyncLocalStorage();
 
 // Comandos que usan el usuario (crean en DB si no existe, guardan twitch_user_id).
 const COMANDOS_CON_USUARIO = [
-    '!op', '!fruta', '!comer', '!rechazar', '!frutapendiente',
-    '!retar', '!aceptarduelo', '!rechazarduelo', '!historial',
-    '!infoop', '!si', '!no', '!pelear', '!huir',
-    '!sumar1', '!sumar2', '!sumar3', '!sumar4', '!restar1', '!restar2', '!restar3', '!restar4',
+    '!op',
+    '!fruta',
+    '!comer',
+    '!rechazar',
+    '!frutapendiente',
+    '!retar',
+    '!aceptarduelo',
+    '!rechazarduelo',
+    '!historial',
+    '!infoop',
+    '!si',
+    '!no',
+    '!pelear',
+    '!huir',
+    '!sumar1',
+    '!sumar2',
+    '!sumar3',
+    '!sumar4',
+    '!restar1',
+    '!restar2',
+    '!restar3',
+    '!restar4',
     '!quitarfruta',
-    '!explorar', '!facil', '!medio', '!dificil',
-    '!continuar', '!retroceder', '!combatir', '!retirarse',
-    '!exploracionpendiente', '!duelopendiente',
-    '!observacion', '!personaje',
+    '!explorar',
+    '!facil',
+    '!medio',
+    '!dificil',
+    '!continuar',
+    '!retroceder',
+    '!combatir',
+    '!retirarse',
+    '!exploracionpendiente',
+    '!duelopendiente',
+    '!observacion',
+    '!personaje',
     '!coliseo',
-    '!basico', '!susurrame',
-    '!pirata', '!marino'
+    '!basico',
+    '!susurrame',
+    '!pirata',
+    '!marino',
 ];
 
 // Comandos que funcionan también por chat en op_d_bot (redirigidos al handler de susurro).
@@ -332,32 +434,43 @@ const COMANDOS_SUSURRO_EN_OP_D_BOT = [
     '!explorar',
     '!basico',
     '!susurrame',
-    '!facil', '!medio', '!dificil',
-    '!continuar', '!retroceder',
-    '!combatir', '!retirarse',
+    '!facil',
+    '!medio',
+    '!dificil',
+    '!continuar',
+    '!retroceder',
+    '!combatir',
+    '!retirarse',
     '!exploracionpendiente',
     '!duelopendiente',
     '!actualizacion',
     '!observacion',
     '!canaleson',
     '!personaje',
-    '!ayuda', '!ayudachat', '!ayudasusurro', '!ayudaop',
+    '!ayuda',
+    '!ayudachat',
+    '!ayudasusurro',
+    '!ayudaop',
     '!testwhisper',
     '!infoop',
-    '!pirata', '!marino'
+    '!pirata',
+    '!marino',
 ];
 
 // Comandos que el bot reconoce. Solo estos se loguean en el chat.
 const COMANDOS_DEL_BOT = new Set([
     ...COMANDOS_CON_USUARIO,
     ...COMANDOS_SUSURRO_EN_OP_D_BOT,
-    '!onop', '!offop',
+    '!onop',
+    '!offop',
     '!setepisodio',
     '!deploylisto',
     '!perder',
-    '!deploy', '!dep',
+    '!deploy',
+    '!dep',
     '!deplis',
-    '!unir', '!expulsar'
+    '!unir',
+    '!expulsar',
 ]);
 
 // ============================================
@@ -382,7 +495,52 @@ function esModOCaster(tags) {
 }
 
 function normalizarComando(cmd) {
-    return cmd.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return cmd
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+}
+
+// ============================================
+// TURNOS — lo que toca los mismos datos se atiende de a uno
+// (alcanza mientras el bot corra en una sola instancia)
+// ============================================
+const TURNO_MAXIMO_MS = 60 * 1000; // si algo queda colgado, no traba la cola para siempre
+const colas = new Map();
+
+function conTurno(claves, tarea) {
+    const previo = Promise.all(claves.map((k) => colas.get(k)));
+    const resultado = previo.then(tarea);
+    const libre = previo.then(
+        () =>
+            new Promise((listo) => {
+                const reloj = setTimeout(listo, TURNO_MAXIMO_MS);
+                const fin = () => {
+                    clearTimeout(reloj);
+                    listo();
+                };
+                resultado.then(fin, fin); // un error no traba la cola
+            })
+    );
+    for (const k of claves) colas.set(k, libre);
+    libre.then(() => {
+        for (const k of claves) if (colas.get(k) === libre) colas.delete(k);
+    });
+    return resultado;
+}
+
+// Qué turnos necesita un mensaje: siempre el del usuario; además uno común
+// para los comandos que pueden entregar una fruta o resolver duelos.
+function clavesDeTurno(username, mensaje) {
+    const args = mensaje.trim().split(' ');
+    const cmd = normalizarComando(args[0]);
+    if (!cmd.startsWith('!')) return [];
+    const claves = ['user:' + username.toLowerCase()];
+    if (['!fruta', '!comer', '!pelear'].includes(cmd)) claves.push('frutas');
+    if (['!retar', '!aceptarduelo', '!rechazarduelo'].includes(cmd)) claves.push('duelos');
+    if (['!infoop', '!pirata', '!marino', '!unir', '!expulsar'].includes(cmd)) claves.push('ranking');
+    if (cmd === '!retar' && args[1]) claves.push('user:' + args[1].replace('@', '').toLowerCase());
+    return claves;
 }
 
 // ============================================
@@ -393,7 +551,7 @@ async function schedulerPenalizacionesDiarias() {
         // Solo corre si ya pasó las 3:45 AR y no corrió hoy
         const ahora = new Date();
         const utcMs = ahora.getTime();
-        const arMs = utcMs - (3 * 60 * 60 * 1000);
+        const arMs = utcMs - 3 * 60 * 60 * 1000;
         const argNow = new Date(arMs);
         const hora = argNow.getUTCHours();
         const min = argNow.getUTCMinutes();
@@ -433,7 +591,7 @@ async function schedulerPenalizacionesDiarias() {
                         op_usos_hoy: 0,
                         ultimo_op_fecha: hoy,
                         racha_ops: 0,
-                        op_delta_pendiente: delta
+                        op_delta_pendiente: delta,
                     });
                     penOp++;
                 } else {
@@ -450,7 +608,7 @@ async function schedulerPenalizacionesDiarias() {
         await supabase.from('bot_config').upsert({ clave: 'penalizacion_ultimo_run', valor: hoy });
         console.log('⏰ Scheduler penalizaciones: completado. OP: ' + penOp + ' | Explorar: ' + penExp);
     } catch (err) {
-        console.error('❌ Error schedulerPenalizacionesDiarias:', err);
+        await reportarError('schedulerPenalizacionesDiarias', err);
     }
 }
 
@@ -471,8 +629,8 @@ async function cargarCommitInfo() {
         const data = await response.json();
         commitInfo = {
             hash: RENDER_COMMIT.substring(0, 7),
-            mensaje: (data.commit && data.commit.message) ? data.commit.message.split('\n')[0] : 'Sin mensaje',
-            fecha: (data.commit && data.commit.author) ? data.commit.author.date : new Date().toISOString()
+            mensaje: data.commit && data.commit.message ? data.commit.message.split('\n')[0] : 'Sin mensaje',
+            fecha: data.commit && data.commit.author ? data.commit.author.date : new Date().toISOString(),
         };
     } catch (err) {
         commitInfo = { hash: RENDER_COMMIT.substring(0, 7), mensaje: 'Deploy reciente', fecha: new Date().toISOString() };
@@ -483,6 +641,17 @@ async function cargarCommitInfo() {
 // FECHAS
 // ============================================
 const getFechaAyer = () => getFechaOffset(-1);
+
+// Ciclo NPC: cambia a las 3 AM AR (mismo offset que el reset de ops)
+function getFechaNpc() {
+    const ahora = new Date();
+    const arMs = ahora.getTime() - (3 * 60 * 60 * 1000);
+    const arDate = new Date(arMs);
+    if (arDate.getUTCHours() < 3) {
+        arDate.setUTCDate(arDate.getUTCDate() - 1);
+    }
+    return arDate.toISOString().split('T')[0];
+}
 
 // ============================================
 // RANGOS Y EMOJIS
@@ -531,7 +700,7 @@ function calcularPuntosPostas(desde, hasta) {
 
 function calcularBonusRacha(racha) {
     if (racha <= 1) return 0;
-    return (racha % 5 === 0) ? 5 : 1;
+    return racha % 5 === 0 ? 5 : 1;
 }
 
 // Filtro de episodio: ¿la fruta pasa el filtro del canal?
@@ -551,7 +720,10 @@ function calcularFiltroMasRestrictivo(filtros) {
     for (const f of filtros) {
         if (!f) continue;
         if (f === 'manga') continue;
-        if (f === 'anime') { tieneAnime = true; continue; }
+        if (f === 'anime') {
+            tieneAnime = true;
+            continue;
+        }
         const n = parseInt(f);
         if (!isNaN(n)) {
             if (minimoNum === null || n < minimoNum) minimoNum = n;
@@ -564,8 +736,8 @@ function calcularFiltroMasRestrictivo(filtros) {
 
 function getCalaverasPorProb(prob) {
     if (prob > 0.78) return '💀';
-    if (prob > 0.60) return '💀💀';
-    if (prob > 0.40) return '💀💀💀';
+    if (prob > 0.6) return '💀💀';
+    if (prob > 0.4) return '💀💀💀';
     if (prob > 0.18) return '💀💀💀💀';
     return '💀💀💀💀💀';
 }
@@ -617,19 +789,37 @@ function getBonusRachaOp(dias) {
 
 function getTextoResultadoOp(rango, delta) {
     const textos = {
-        positivo: { 'No despertado': '¡Sentís una chispa interior!', 'Despertado': '¡Tu espíritu se enciende!', 'Básico': '¡Tu cuerpo se vuelve más duro!', 'Avanzado': '¡Tu voluntad es inquebrantable!', 'Supremo': '¡Nadie puede detenerte!' },
-        negativo: { 'No despertado': 'Tu Haki se resiste...', 'Despertado': 'El entrenamiento fue duro...', 'Básico': 'Golpeaste mal y perdiste fuerza...', 'Avanzado': 'Tu Armadura flaqueó un instante...', 'Supremo': 'Hasta los más fuertes fallan...' },
-        neutro: { 'No despertado': 'Nada cambió... pero no te rindas.', 'Despertado': 'Tu Haki está estable.', 'Básico': 'Hoy no hubo cambios, pero seguís firme.', 'Avanzado': 'Nada te mueve, ni siquiera la suerte.', 'Supremo': 'Nada puede tocarte, ni el azar.' }
+        positivo: {
+            'No despertado': '¡Sentís una chispa interior!',
+            Despertado: '¡Tu espíritu se enciende!',
+            Básico: '¡Tu cuerpo se vuelve más duro!',
+            Avanzado: '¡Tu voluntad es inquebrantable!',
+            Supremo: '¡Nadie puede detenerte!',
+        },
+        negativo: {
+            'No despertado': 'Tu Haki se resiste...',
+            Despertado: 'El entrenamiento fue duro...',
+            Básico: 'Golpeaste mal y perdiste fuerza...',
+            Avanzado: 'Tu Armadura flaqueó un instante...',
+            Supremo: 'Hasta los más fuertes fallan...',
+        },
+        neutro: {
+            'No despertado': 'Nada cambió... pero no te rindas.',
+            Despertado: 'Tu Haki está estable.',
+            Básico: 'Hoy no hubo cambios, pero seguís firme.',
+            Avanzado: 'Nada te mueve, ni siquiera la suerte.',
+            Supremo: 'Nada puede tocarte, ni el azar.',
+        },
     };
     const tipo = delta > 0 ? 'positivo' : delta < 0 ? 'negativo' : 'neutro';
     return textos[tipo][rango] || 'Sin cambios.';
 }
 
 const MENSAJES_RANGO_ARMADURA = {
-    'Despertado': '💡 ¡Felicidades! Tu Haki de Armadura ha despertado.',
-    'Básico': '💪 ¡Tu defensa se vuelve confiable! Nivel Básico alcanzado.',
-    'Avanzado': '🔥 ¡Impresionante! Tu Armadura tiene gran poder. Rango Avanzado.',
-    'Supremo': '👑 ¡Como un emperador del mar! Has dominado el Haki de Armadura. SUPREMO.'
+    Despertado: '💡 ¡Felicidades! Tu Haki de Armadura ha despertado.',
+    Básico: '💪 ¡Tu defensa se vuelve confiable! Nivel Básico alcanzado.',
+    Avanzado: '🔥 ¡Impresionante! Tu Armadura tiene gran poder. Rango Avanzado.',
+    Supremo: '👑 ¡Como un emperador del mar! Has dominado el Haki de Armadura. SUPREMO.',
 };
 
 const MENSAJES_RANGO_OBS = {
@@ -637,7 +827,7 @@ const MENSAJES_RANGO_OBS = {
     2: '✨ Una chispa de percepción se enciende en vos. Despertaste.',
     3: '🔍 Ya no se te escapan los detalles. Rango Básico desbloqueado.',
     4: '🔥 ¡Impresionante! Ya no solo percibís el presente... vislumbrás destellos del futuro. Rango Avanzado.',
-    5: '👑 ¡Como un emperador del mar! El futuro entero se abre ante vos. SUPREMO.'
+    5: '👑 ¡Como un emperador del mar! El futuro entero se abre ante vos. SUPREMO.',
 };
 
 // ============================================
@@ -645,15 +835,15 @@ const MENSAJES_RANGO_OBS = {
 // ============================================
 function calcularRecompensaFruta(fruta, fruta2, pcf1, pcf2) {
     // Yami sola o con segunda: valores fijos
-    const tieneYami = (fruta === 'Yami Yami no Mi') || (fruta2 === 'Yami Yami no Mi');
-    if (tieneYami && (fruta && fruta2)) return 600000000;
+    const tieneYami = fruta === 'Yami Yami no Mi' || fruta2 === 'Yami Yami no Mi';
+    if (tieneYami && fruta && fruta2) return 600000000;
     if (tieneYami) return 400000000;
     // Fruta normal: fórmula exponencial con el PCF
     let pcf = 0;
     if (fruta && pcf1) pcf = Math.max(pcf, pcf1);
     if (fruta2 && pcf2) pcf = Math.max(pcf, pcf2);
     if (pcf <= 0) return 0;
-    return Math.round(((pcf * pcf) / 150 + (pcf / 3)) * 1000000);
+    return Math.round(((pcf * pcf) / 150 + pcf / 3) * 1000000);
 }
 
 async function getRecompensaReal(user) {
@@ -672,10 +862,11 @@ async function getRecompensaReal(user) {
     // Yami (o sin fruta) no necesita PCF: la rama de Yami en calcularRecompensaFruta
     // usa valores fijos ($400M / $600M). Fruta normal → 1 query.
     // fruta_2 solo existe con Yami (regla del juego), y en ese caso no se consulta.
-    let pcf1 = 0, pcf2 = 0;
+    let pcf1 = 0,
+        pcf2 = 0;
     if (user.fruta && user.fruta !== 'Yami Yami no Mi') {
         const { data: f1 } = await supabase.from('frutas').select('poder_fruta').eq('nombre', user.fruta).single();
-        pcf1 = (f1 && f1.poder_fruta) ? Number(f1.poder_fruta) : 0;
+        pcf1 = f1 && f1.poder_fruta ? Number(f1.poder_fruta) : 0;
     }
     const valorFruta = calcularRecompensaFruta(user.fruta, user.fruta_2, pcf1, pcf2);
     const base = valorArm + valorObs + valorConq + valorFruta;
@@ -698,10 +889,10 @@ async function getRecompensaReal(user) {
 
 const PENALIZACION_BASES = {
     no_despertado: { conq: 1, berries: 5000000 },
-    despertado:    { conq: 2, berries: 10000000 },
-    basico:        { conq: 3, berries: 20000000 },
-    avanzado:      { conq: 5, berries: 30000000 },
-    supremo:       { conq: 8, berries: 50000000 }
+    despertado: { conq: 2, berries: 10000000 },
+    basico: { conq: 3, berries: 20000000 },
+    avanzado: { conq: 5, berries: 30000000 },
+    supremo: { conq: 8, berries: 50000000 },
 };
 
 function getRangoConquistadorTexto(puntos) {
@@ -767,7 +958,7 @@ async function verificarPenalizacionExplorar(username) {
         ultimo_dia_penalizacion: hoy,
         dias_sin_explorar: capped,
         conquistador: conqNuevo,
-        recompensa_delta: (user.recompensa_delta || 0) - perdBerries
+        recompensa_delta: (user.recompensa_delta || 0) - perdBerries,
     });
     return { dias: capped, perdConq: perdConqAplicado, perdConqTeorico, perdBerries };
 }
@@ -796,7 +987,7 @@ function chequearHakiCambio(haki, antes, despues) {
     const a = antes || 0;
     const d = despues || 0;
     if (a === d) return;
-    const umbral = (haki === 'conquistador') ? 95 : 90;
+    const umbral = haki === 'conquistador' ? 95 : 90;
     const antesRel = a >= umbral;
     const despuesRel = d >= umbral;
     const cruzo100 = (a < 100 && d >= 100) || (a >= 100 && d < 100);
@@ -822,12 +1013,12 @@ async function actualizarTablaSupremos(haki) {
         .gt(haki, 0)
         .order(haki, { ascending: false })
         .limit(SUPREMOS_TOP_LIMITE);
-    const rows = (data || []).map(u => ({
+    const rows = (data || []).map((u) => ({
         haki,
         username: u.username,
         puntos: u[haki] || 0,
         tipo: 'puntos',
-        actualizado: new Date().toISOString()
+        actualizado: new Date().toISOString(),
     }));
     await supabase.from('supremos').delete().eq('haki', haki);
     if (rows.length > 0) {
@@ -858,7 +1049,7 @@ async function calcularSupremos(haki, cache) {
             .select('username, puntos')
             .eq('haki', haki)
             .order('puntos', { ascending: false });
-        const elegibles = (tabla || []).filter(r => r.puntos >= 100);
+        const elegibles = (tabla || []).filter((r) => r.puntos >= 100);
         // Armar resultado: top N por puntos, empates entran todos
         const result = new Set();
         if (elegibles.length > 0) {
@@ -899,9 +1090,9 @@ function calcularAporteArmadura(puntos, esSupremo) {
     const p = puntos || 0;
     if (p >= 100) return 250;
     if (p >= 90) return 200;
-    if (p >= 70) return Math.floor(125 + (p - 70) * 37 / 19);
-    if (p >= 40) return Math.floor(50 + (p - 40) * 37 / 29);
-    if (p >= 1) return Math.floor(1 + (p - 1) * 24 / 38);
+    if (p >= 70) return Math.floor(125 + ((p - 70) * 37) / 19);
+    if (p >= 40) return Math.floor(50 + ((p - 40) * 37) / 29);
+    if (p >= 1) return Math.floor(1 + ((p - 1) * 24) / 38);
     return 0;
 }
 function calcularAporteObservacion(puntos, esSupremo) {
@@ -909,9 +1100,9 @@ function calcularAporteObservacion(puntos, esSupremo) {
     const p = puntos || 0;
     if (p >= 100) return 180;
     if (p >= 90) return 144;
-    if (p >= 70) return Math.floor(90 + (p - 70) * 27 / 19);
-    if (p >= 40) return Math.floor(36 + (p - 40) * 27 / 29);
-    if (p >= 1) return Math.floor(1 + (p - 1) * 17 / 38);
+    if (p >= 70) return Math.floor(90 + ((p - 70) * 27) / 19);
+    if (p >= 40) return Math.floor(36 + ((p - 40) * 27) / 29);
+    if (p >= 1) return Math.floor(1 + ((p - 1) * 17) / 38);
     return 0;
 }
 function calcularAporteConquistador(puntos, esSupremo) {
@@ -919,9 +1110,9 @@ function calcularAporteConquistador(puntos, esSupremo) {
     const p = puntos || 0;
     if (p > 100) return 400;
     if (p >= 95) return 250;
-    if (p >= 80) return Math.floor(150 + (p - 80) * 50 / 14);
-    if (p >= 60) return Math.floor(100 + (p - 60) * 25 / 19);
-    if (p >= 1) return Math.floor(1 + (p - 1) * 49 / 58);
+    if (p >= 80) return Math.floor(150 + ((p - 80) * 50) / 14);
+    if (p >= 60) return Math.floor(100 + ((p - 60) * 25) / 19);
+    if (p >= 1) return Math.floor(1 + ((p - 1) * 49) / 58);
     return 0;
 }
 
@@ -936,14 +1127,15 @@ async function calcularPCFUsuario(user) {
     const frutasUser = [user.fruta, user.fruta_2].filter(Boolean);
     if (frutasUser.length > 0) {
         const { data: frutasData } = await supabase.from('frutas').select('poder_fruta').in('nombre', frutasUser);
-        for (const f of (frutasData || [])) poderFruta += (f.poder_fruta || 0);
+        for (const f of frutasData || []) poderFruta += f.poder_fruta || 0;
     }
     const supArm = await esSupremoArmadura(user.username);
     const supObs = await esSupremoObservacion(user.username);
     const supConq = await esSupremoConquistador(user.username);
-    const aporte = calcularAporteArmadura(user.armadura || 0, supArm)
-        + calcularAporteObservacion(user.observacion || 0, supObs)
-        + calcularAporteConquistador(user.conquistador || 0, supConq);
+    const aporte =
+        calcularAporteArmadura(user.armadura || 0, supArm) +
+        calcularAporteObservacion(user.observacion || 0, supObs) +
+        calcularAporteConquistador(user.conquistador || 0, supConq);
     const result = Math.round(poderFruta + aporte);
     pcfCache[user.username] = { data: result, timestamp: Date.now() };
     return result;
@@ -959,7 +1151,7 @@ async function formatearHakiLog(user) {
 }
 
 function aplicarVariacion(poder) {
-    return poder * (950 + Math.floor(Math.random() * 101)) / 1000;
+    return (poder * (950 + Math.floor(Math.random() * 101))) / 1000;
 }
 
 function calcularCombate(poderUsuario, poderEnemigo) {
@@ -967,7 +1159,7 @@ function calcularCombate(poderUsuario, poderEnemigo) {
     const pfE = aplicarVariacion(poderEnemigo);
     return {
         victoria: pfU > pfE,
-        porcentaje: ((pfU - pfE) / pfE) * 100
+        porcentaje: ((pfU - pfE) / pfE) * 100,
     };
 }
 
@@ -980,14 +1172,14 @@ function obtenerMensajeCombate(victoria, porcentaje) {
             aplastante: ['¡VICTORIA ARROLLADORA!', '¡HAS DEVASTADO A TU RIVAL!'],
             clara: ['¡VICTORIA CONTUNDENTE!', '¡TRIUNFO SIN DISCUSIÓN!'],
             ajustada: ['¡VICTORIA SUDADA!', '¡VICTORIA POR LOS JUSTOS!'],
-            por_los_pelos: ['¡VICTORIA AGÓNICA!', '¡VICTORIA MILAGROSA!']
+            por_los_pelos: ['¡VICTORIA AGÓNICA!', '¡VICTORIA MILAGROSA!'],
         },
         derrota: {
             aplastante: ['DERROTA ANIQUILADORA.', 'HAS SIDO BARRIDO.'],
             clara: ['DERROTA CLARA.', 'DERROTA SIN PALIATIVOS.'],
             ajustada: ['DERROTA AJUSTADA.', 'DERROTA POR POCO.'],
-            por_los_pelos: ['DERROTA POR LOS PELOS.', 'DERROTA INEXTREMIS.']
-        }
+            por_los_pelos: ['DERROTA POR LOS PELOS.', 'DERROTA INEXTREMIS.'],
+        },
     };
     const pool = m[cat][rango] || m[cat]['ajustada'];
     return pool[Math.floor(Math.random() * pool.length)];
@@ -1007,17 +1199,19 @@ function getEscalon(ratio) {
     if (ratio <= 1.5) return 'mas_debil';
     return 'mucho_mas_debil';
 }
-function redondearBerries(v) { return Math.round(v / 10000) * 10000; }
+function redondearBerries(v) {
+    return Math.round(v / 10000) * 10000;
+}
 
 // Rangos por recompensa — umbrales (extraídos a constantes para facilitar tuning)
-const UMBRAL_YONKO = 3000000000;       // $3B
-const UMBRAL_SHICHIBUKAI = 1000000000;  // $1B
-const UMBRAL_SUPERNOVA = 300000000;    // $300M
-const RANKING_SLOTS_MAX = 22;          // 4 yonko + 7 shichibukai + 11 supernova
+const UMBRAL_YONKO = 3000000000; // $3B
+const UMBRAL_SHICHIBUKAI = 1000000000; // $1B
+const UMBRAL_SUPERNOVA = 300000000; // $300M
+const RANKING_SLOTS_MAX = 22; // 4 yonko + 7 shichibukai + 11 supernova
 // Marina — umbrales y slots (paralelos a piratas)
-const UMBRAL_CAPITAN = 100000000;         // $100M
-const UMBRAL_VICEALMIRANTE = 1000000000;  // $1B
-const UMBRAL_ALMIRANTE = 3000000000;      // $3B
+const UMBRAL_CAPITAN = 100000000; // $100M
+const UMBRAL_VICEALMIRANTE = 1000000000; // $1B
+const UMBRAL_ALMIRANTE = 3000000000; // $3B
 const UMBRAL_ALMIRANTE_FLOTA = 5000000000; // $5B
 const MARINA_SLOTS_CAPITAN = 8;
 const MARINA_SLOTS_VICEALMIRANTE = 5;
@@ -1035,12 +1229,12 @@ function calcularFilasPirata(data) {
         if (yonkos.length >= 4) break;
         if (u.recompensa_publica > UMBRAL_YONKO) yonkos.push(u.username);
     }
-    pool = pool.filter(u => !yonkos.includes(u.username));
+    pool = pool.filter((u) => !yonkos.includes(u.username));
     for (const u of pool) {
         if (shichibukais.length >= 7) break;
         if (u.recompensa_publica > UMBRAL_SHICHIBUKAI) shichibukais.push(u.username);
     }
-    pool = pool.filter(u => !shichibukais.includes(u.username));
+    pool = pool.filter((u) => !shichibukais.includes(u.username));
     for (const u of pool) {
         if (supernovas.length >= 11) break;
         if (u.recompensa_publica > UMBRAL_SUPERNOVA) supernovas.push(u.username);
@@ -1048,9 +1242,9 @@ function calcularFilasPirata(data) {
     const rec = {};
     for (const u of data) rec[u.username] = u.recompensa_publica;
     return [
-        ...yonkos.map(u => ({ username: u, rango: 'yonko', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
-        ...shichibukais.map(u => ({ username: u, rango: 'shichibukai', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
-        ...supernovas.map(u => ({ username: u, rango: 'supernova', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' }))
+        ...yonkos.map((u) => ({ username: u, rango: 'yonko', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
+        ...shichibukais.map((u) => ({ username: u, rango: 'shichibukai', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
+        ...supernovas.map((u) => ({ username: u, rango: 'supernova', recompensa_publica: rec[u] || 0, faccion_tipo: 'pirata' })),
     ];
 }
 
@@ -1065,17 +1259,17 @@ function calcularFilasMarina(data) {
         if (almirantesFlota.length >= MARINA_SLOTS_ALMIRANTE_FLOTA) break;
         if (u.recompensa_publica > UMBRAL_ALMIRANTE_FLOTA) almirantesFlota.push(u.username);
     }
-    pool = pool.filter(u => !almirantesFlota.includes(u.username));
+    pool = pool.filter((u) => !almirantesFlota.includes(u.username));
     for (const u of pool) {
         if (almirantes.length >= MARINA_SLOTS_ALMIRANTE) break;
         if (u.recompensa_publica > UMBRAL_ALMIRANTE) almirantes.push(u.username);
     }
-    pool = pool.filter(u => !almirantes.includes(u.username));
+    pool = pool.filter((u) => !almirantes.includes(u.username));
     for (const u of pool) {
         if (vicealmirantes.length >= MARINA_SLOTS_VICEALMIRANTE) break;
         if (u.recompensa_publica > UMBRAL_VICEALMIRANTE) vicealmirantes.push(u.username);
     }
-    pool = pool.filter(u => !vicealmirantes.includes(u.username));
+    pool = pool.filter((u) => !vicealmirantes.includes(u.username));
     for (const u of pool) {
         if (capitanes.length >= MARINA_SLOTS_CAPITAN) break;
         if (u.recompensa_publica > UMBRAL_CAPITAN) capitanes.push(u.username);
@@ -1083,10 +1277,10 @@ function calcularFilasMarina(data) {
     const rec = {};
     for (const u of data) rec[u.username] = u.recompensa_publica;
     return [
-        ...almirantesFlota.map(u => ({ username: u, rango: 'almirante_flota', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
-        ...almirantes.map(u => ({ username: u, rango: 'almirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
-        ...vicealmirantes.map(u => ({ username: u, rango: 'vicealmirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
-        ...capitanes.map(u => ({ username: u, rango: 'capitan', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' }))
+        ...almirantesFlota.map((u) => ({ username: u, rango: 'almirante_flota', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...almirantes.map((u) => ({ username: u, rango: 'almirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...vicealmirantes.map((u) => ({ username: u, rango: 'vicealmirante', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
+        ...capitanes.map((u) => ({ username: u, rango: 'capitan', recompensa_publica: rec[u] || 0, faccion_tipo: 'marina' })),
     ];
 }
 
@@ -1103,11 +1297,7 @@ async function actualizarRangosRecompensa(usernameDisparador) {
             .maybeSingle();
         disparadorRecompensa = (u && u.recompensa_publica) || 0;
         disparadorFaccion = (u && u.faccion_tipo) || 'pirata';
-        const { data: r } = await supabase
-            .from('ranking_recompensa')
-            .select('username')
-            .eq('username', usernameDisparador)
-            .maybeSingle();
+        const { data: r } = await supabase.from('ranking_recompensa').select('username').eq('username', usernameDisparador).maybeSingle();
         disparadorEstaEnRanking = !!r;
     }
 
@@ -1154,7 +1344,7 @@ async function actualizarRangosRecompensa(usernameDisparador) {
     const mapNuevo = {};
     for (const r of rows) mapNuevo[r.username] = r.rango + '|' + r.faccion_tipo + '|' + Number(r.recompensa_publica || 0);
     const mismoTamano = Object.keys(mapActual).length === Object.keys(mapNuevo).length;
-    const todoIgual = mismoTamano && Object.keys(mapNuevo).every(k => mapActual[k] === mapNuevo[k]);
+    const todoIgual = mismoTamano && Object.keys(mapNuevo).every((k) => mapActual[k] === mapNuevo[k]);
     if (todoIgual) return rows;
 
     // PASO 8: escribir (solo si cambió)
@@ -1166,8 +1356,7 @@ async function actualizarRangosRecompensa(usernameDisparador) {
 }
 
 async function getRangoRecompensa(username) {
-    const { data } = await supabase.from('ranking_recompensa')
-        .select('rango').eq('username', username).maybeSingle();
+    const { data } = await supabase.from('ranking_recompensa').select('rango').eq('username', username).maybeSingle();
     return data ? data.rango : null;
 }
 
@@ -1244,8 +1433,25 @@ async function procesarPirata(username, displayName, fromUserId, esSusurro, chat
         await responder('🏴‍☠️ Ya sos ' + donde + '.');
         return;
     }
+    // Cooldown de 1h por usuario (solo al aplicar cambios, no al consultar estado actual)
+    if (cooldowns['pirata_' + username] && Date.now() - cooldowns['pirata_' + username] < 60 * 60 * 1000) {
+        const restante = 60 * 60 * 1000 - (Date.now() - cooldowns['pirata_' + username]);
+        const min = Math.ceil(restante / 60000);
+        await responder('⏳ Esperá ' + min + ' min antes de volver a cambiar de facción.');
+        return;
+    }
+    // Si va a un crew, requiere 1h de lurk hoy en ese canal
+    if (canalDestino) {
+        const reg = await getLurkRegCanal(username, canalDestino);
+        const cumplio = reg && ((reg.minutos_hoy || 0) >= 60 || reg.completo_hoy === true);
+        if (!cumplio) {
+            await responder('❌ Necesitás al menos 1 hora de lurk hoy en ' + canalDestino + ' para unirte a su crew.');
+            return;
+        }
+    }
     await updateUsuario(username, { faccion_tipo: 'pirata', faccion_canal: canalDestino });
     await actualizarRangosRecompensa(username);
+    cooldowns['pirata_' + username] = Date.now();
     const donde = canalDestino ? ('pirata de ' + canalDestino) : 'pirata libre';
     await responder('🏴‍☠️ Ahora sos ' + donde + '.');
 }
@@ -1276,7 +1482,11 @@ async function procesarMarino(username, displayName, fromUserId, esSusurro, chat
     try {
         const dueño = await getUsuario(DUEÑO);
         if (dueño && dueño.twitch_user_id) {
-            await sendWhisper(dueño.twitch_user_id, '⚓ @' + username + ' quiere ser marino. Usá !unir ' + username + ' para aprobarlo.', true);
+            await sendWhisper(
+                dueño.twitch_user_id,
+                '⚓ @' + username + ' quiere ser marino. Usá !unir ' + username + ' para aprobarlo.',
+                true
+            );
         }
     } catch (e) {
         console.error('Error avisando al dueño sobre marino:', e);
@@ -1287,6 +1497,11 @@ async function procesarMarino(username, displayName, fromUserId, esSusurro, chat
 // ============================================
 // COLISEO — HELPERS
 // ============================================
+// Todo lo que lee y después modifica un coliseo comparte un mismo turno.
+function conTurnoColiseo(tarea) {
+    return conTurno(['coliseo'], tarea);
+}
+
 async function getColiseo(canal) {
     const { data } = await supabase.from('coliseo').select('*').eq('canal', canal).maybeSingle();
     return data;
@@ -1320,17 +1535,20 @@ function sortearBR(participantes) {
     const resultado = [];
     while (restantes.length > 0) {
         const pcfTotal = restantes.reduce((s, p) => s + (p.pcf || 0), 0);
-        const probs = restantes.map(p => {
+        const probs = restantes.map((p) => {
             const otros = pcfTotal - (p.pcf || 0);
             return calcularProbabilidadBR(p.pcf || 0, otros);
         });
         const sumaProbs = probs.reduce((s, v) => s + v, 0);
-        const normalizadas = probs.map(p => p / sumaProbs);
+        const normalizadas = probs.map((p) => p / sumaProbs);
         let r = Math.random();
         let idx = 0;
         for (let i = 0; i < normalizadas.length; i++) {
             r -= normalizadas[i];
-            if (r <= 0) { idx = i; break; }
+            if (r <= 0) {
+                idx = i;
+                break;
+            }
             idx = i;
         }
         resultado.push(restantes[idx]);
@@ -1342,10 +1560,10 @@ function sortearBR(participantes) {
 // Costo de entrada al Coliseo según la probabilidad de ganar (bandas)
 function calcularCostoColiseo(prob) {
     let conq;
-    if (prob <= 0.20) conq = 1;
-    else if (prob <= 0.40) conq = 2;
-    else if (prob <= 0.60) conq = 3;
-    else if (prob <= 0.80) conq = 4;
+    if (prob <= 0.2) conq = 1;
+    else if (prob <= 0.4) conq = 2;
+    else if (prob <= 0.6) conq = 3;
+    else if (prob <= 0.8) conq = 4;
     else conq = 5;
     return { conq, berries: conq * COLISEO_BERRIES_POR_CONQ };
 }
@@ -1363,8 +1581,8 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
         premiosConq = [potConq];
         premiosBerries = [potBerries];
     } else {
-        const p1Conq = Math.floor(potConq * 0.70);
-        const p1Berries = Math.floor(potBerries * 0.70);
+        const p1Conq = Math.floor(potConq * 0.7);
+        const p1Berries = Math.floor(potBerries * 0.7);
         premiosConq = [p1Conq, potConq - p1Conq];
         premiosBerries = [p1Berries, potBerries - p1Berries];
     }
@@ -1399,7 +1617,7 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
         await updateUsuario(u, {
             conquistador: Math.max((userU.conquistador || 0) + deltaConq, 0),
             recompensa_delta: (userU.recompensa_delta || 0) + deltaBerries,
-            coliseo_canal: null
+            coliseo_canal: null,
         });
     }
     // Aplicar a perdedores + capturar quién puede recibir susurro
@@ -1414,7 +1632,7 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
         await updateUsuario(p.username, {
             conquistador: Math.max((userP.conquistador || 0) + deltaConq, 0),
             recompensa_delta: (userP.recompensa_delta || 0) + deltaBerries,
-            coliseo_canal: null
+            coliseo_canal: null,
         });
         const pc = Math.round(p.costo_conq || 0);
         const pb = Math.round(p.costo_berries || 0);
@@ -1423,7 +1641,7 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
             susurrosPerdedores.push({
                 username: userP.username,
                 twitch_user_id: userP.twitch_user_id,
-                mensaje: msgSusurro
+                mensaje: msgSusurro,
             });
         } else {
             perdedoresChat.push({ username: userP.username, costo_conq: pc, costo_berries: pb });
@@ -1447,7 +1665,23 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
         const pb = Math.round(p.costo_berries || 0);
         const gcb = (gc >= 0 ? '+' : '') + gc + ' Conq';
         const gbb = (gb >= 0 ? '+' : '-') + '$' + formatBerries(Math.abs(gb));
-        msgGanadores = '🏟️ @' + g.username + ' venció a @' + p.username + ' | @' + g.username + ': ' + gcb + ' / ' + gbb + ' | @' + p.username + ': -' + pc + ' Conq / -$' + formatBerries(pb);
+        msgGanadores =
+            '🏟️ @' +
+            g.username +
+            ' venció a @' +
+            p.username +
+            ' | @' +
+            g.username +
+            ': ' +
+            gcb +
+            ' / ' +
+            gbb +
+            ' | @' +
+            p.username +
+            ': -' +
+            pc +
+            ' Conq / -$' +
+            formatBerries(pb);
         // En 1v1, la parte de perdedores ya está en msgGanadores. No hay chat ni susurro extra.
         return { msgGanadores, msgPerdedoresChat: null, susurrosPerdedores: [] };
     } else if (total <= 4) {
@@ -1470,7 +1704,22 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
         const g1bb = (g1b >= 0 ? '+' : '-') + '$' + formatBerries(Math.abs(g1b));
         const g2cb = (g2c >= 0 ? '+' : '') + g2c + ' Conq';
         const g2bb = (g2b >= 0 ? '+' : '-') + '$' + formatBerries(Math.abs(g2b));
-        msgGanadores = '🏟️ ¡' + total + ' gladiadores! 🥇 @' + g1.username + ' REINÓ EN LA ARENA: ' + g1cb + ' / ' + g1bb + '. 🥈 @' + g2.username + ': ' + g2cb + ' / ' + g2bb + '.';
+        msgGanadores =
+            '🏟️ ¡' +
+            total +
+            ' gladiadores! 🥇 @' +
+            g1.username +
+            ' REINÓ EN LA ARENA: ' +
+            g1cb +
+            ' / ' +
+            g1bb +
+            '. 🥈 @' +
+            g2.username +
+            ': ' +
+            g2cb +
+            ' / ' +
+            g2bb +
+            '.';
     }
     // msgPerdedoresChat (solo si hay perdedores sin susurro en BR)
     if (perdedoresChat.length > 0) {
@@ -1490,13 +1739,24 @@ async function repartirPremiosColiseo(participantes, ordenGanadores) {
     return { msgGanadores, msgPerdedoresChat, susurrosPerdedores };
 }
 
-
 async function usuarioEnColiseo(username) {
     const { data } = await supabase.from('usuarios').select('coliseo_canal').eq('username', username).maybeSingle();
     return data ? data.coliseo_canal : null;
 }
 
-async function cerrarVentanaColiseo(coliseo) {
+// Cierre por tiempo: cuando le toca el turno vuelve a leer la ventana, por si
+// ya se resolvió (evita cobrar y pagar dos veces).
+function cerrarVentanaColiseo(coliseo) {
+    return conTurnoColiseo(async () => {
+        const actual = await getColiseo(coliseo.canal);
+        if (!actual || actual.estado !== 'ventana') return;
+        if (actual.ventana_inicio !== coliseo.ventana_inicio) return; // es otra ventana
+        await resolverVentanaColiseo(actual);
+    });
+}
+
+// Llamar solo desde adentro de un turno (conTurnoColiseo).
+async function resolverVentanaColiseo(coliseo) {
     const canal = coliseo.canal;
     const participantes = coliseo.participantes || [];
     // Recalcular PCF y Conq actual de cada uno (puede haber cambiado durante la ventana)
@@ -1575,19 +1835,43 @@ async function cerrarVentanaColiseo(coliseo) {
         else if (pcfRet === 0) probRetadorDuelo = 0;
         else probRetadorDuelo = 1 / (1 + Math.pow(pcfRetado / pcfRet, EXP_PROB));
         await crearDuelo({
-            retador: orden[0].username, retado: orden[1].username,
+            retador: orden[0].username,
+            retado: orden[1].username,
             fecha: '2020-01-01T00:00:00+00:00',
             estado: 'finalizado',
             ganador: orden[0].username,
-            pcf_retador: pcfRet, pcf_retado: pcfRetado,
+            pcf_retador: pcfRet,
+            pcf_retado: pcfRetado,
             prob_retador: parseFloat(probRetadorDuelo.toFixed(4)),
             monto: 0,
-            delta_retador: 0, delta_retado: 0,
-            canal: 'op_d_bot'
+            delta_retador: 0,
+            delta_retado: 0,
+            canal: 'op_d_bot',
         });
         const probLogA = (probA * 100).toFixed(1);
         const probLogB = ((1 - probA) * 100).toFixed(1);
-        console.log('[COLISEO] ' + canal + ' → 1v1 | ' + a.username + ' (PCF ' + pcfA + ', ' + probLogA + '%, costo ' + costoA + ') vs ' + b.username + ' (PCF ' + pcfB + ', ' + probLogB + '%, costo ' + costoB + ') | Ganador: ' + orden[0].username);
+        console.log(
+            '[COLISEO] ' +
+                canal +
+                ' → 1v1 | ' +
+                a.username +
+                ' (PCF ' +
+                pcfA +
+                ', ' +
+                probLogA +
+                '%, costo ' +
+                costoA +
+                ') vs ' +
+                b.username +
+                ' (PCF ' +
+                pcfB +
+                ', ' +
+                probLogB +
+                '%, costo ' +
+                costoB +
+                ') | Ganador: ' +
+                orden[0].username
+        );
         await borrarColiseo(canal);
         return;
     }
@@ -1603,7 +1887,7 @@ async function cerrarVentanaColiseo(coliseo) {
     const sumaProbs = participantes.reduce((s, p) => s + p.prob_cruda, 0);
     // Normalizar y asignar costos
     for (const p of participantes) {
-        p.prob = sumaProbs > 0 ? p.prob_cruda / sumaProbs : (1 / participantes.length);
+        p.prob = sumaProbs > 0 ? p.prob_cruda / sumaProbs : 1 / participantes.length;
         const costo = Math.min(calcularCostoColiseo(p.prob).conq, Math.max(p.conquistador_actual, 0));
         p.costo_conq = costo;
         p.costo_berries = costo * COLISEO_BERRIES_POR_CONQ;
@@ -1613,7 +1897,7 @@ async function cerrarVentanaColiseo(coliseo) {
     // Aplicar forzar_derrota: mover al dueño al último lugar del orden
     for (const p of participantes) {
         if (p.forzar_derrota) {
-            const idx = orden.findIndex(x => x.username === p.username);
+            const idx = orden.findIndex((x) => x.username === p.username);
             if (idx >= 0) {
                 orden.splice(idx, 1);
                 orden.push(p);
@@ -1632,9 +1916,9 @@ async function cerrarVentanaColiseo(coliseo) {
     for (const s of resPremios.susurrosPerdedores) {
         await notificar(s.username, s.twitch_user_id, s.mensaje);
     }
-    const detalleBR = participantes.map(p =>
-        p.username + '(PCF ' + (p.pcf || 0) + ', ' + (p.prob * 100).toFixed(1) + '%, costo ' + p.costo_conq + ')'
-    ).join(' ');
+    const detalleBR = participantes
+        .map((p) => p.username + '(PCF ' + (p.pcf || 0) + ', ' + (p.prob * 100).toFixed(1) + '%, costo ' + p.costo_conq + ')')
+        .join(' ');
     console.log('[COLISEO] ' + canal + ' → BR ' + participantes.length + ' personas | ' + detalleBR + ' | Ganador: ' + orden[0].username);
     await borrarColiseo(canal);
 }
@@ -1642,12 +1926,13 @@ async function cerrarVentanaColiseo(coliseo) {
 async function revisarColiseosExpirados() {
     try {
         const ahoraISO = new Date().toISOString();
-        const { data } = await supabase.from('coliseo')
-            .select('*')
-            .eq('estado', 'ventana')
-            .lt('ventana_fin', ahoraISO);
-        for (const c of (data || [])) {
-            try { await cerrarVentanaColiseo(c); } catch (e) { console.error('Error cerrando coliseo ' + c.canal + ':', e); }
+        const { data } = await supabase.from('coliseo').select('*').eq('estado', 'ventana').lt('ventana_fin', ahoraISO);
+        for (const c of data || []) {
+            try {
+                await cerrarVentanaColiseo(c);
+            } catch (e) {
+                console.error('Error cerrando coliseo ' + c.canal + ':', e);
+            }
         }
         // Aviso al dueño si predeploy está activo y ya no quedan ventanas
         if (predeployActivo) {
@@ -1657,22 +1942,28 @@ async function revisarColiseosExpirados() {
                 if (ventanas === 0) {
                     const dueñoUser = await getUsuario(DUEÑO);
                     if (dueñoUser) {
-                        await notificar(DUEÑO, dueñoUser.twitch_user_id, '✅ Todas las ventanas de coliseo cerradas. Podés hacer el deploy.');
+                        await notificar(
+                            DUEÑO,
+                            dueñoUser.twitch_user_id,
+                            '✅ Todas las ventanas de coliseo cerradas. Podés hacer el deploy.'
+                        );
                     }
                     await supabase.from('bot_config').upsert({ clave: 'predeploy_avisado', valor: 'true' });
                 }
             }
         }
-    } catch (err) { console.error('Error revisarColiseosExpirados:', err); }
+    } catch (err) {
+        console.error('Error revisarColiseosExpirados:', err);
+    }
 }
 
 // Redondea a 4 cifras significativas (ej: 123456789 → 123500000)
 function getFactorRango(conq) {
     if (conq < 60) return 1.6;
-    if (conq < 80) return 1.30;
+    if (conq < 80) return 1.3;
     if (conq < 95) return 1.12;
     if (conq < 100) return 1.0;
-    return 0.90;
+    return 0.9;
 }
 
 function redondearBonito(n) {
@@ -1723,15 +2014,13 @@ function calcularRecompensasExplorar(npc, prob, victoria, dificultad) {
     const baseConq = npc.recompensa_conquistador || 0;
     const baseBerries = npc.recompensa_berries || 0;
     const p = Math.max(prob, 0.01);
-    const extraDificil = (dificultad === 'dificil')
-        ? 1.0 + (MULT_DIFICIL_MAX - 1.0) * Math.max(0, Math.min(1, (0.33 - p) / 0.26))
-        : 1.0;
+    const extraDificil = dificultad === 'dificil' ? 1.0 + (MULT_DIFICIL_MAX - 1.0) * Math.max(0, Math.min(1, (0.33 - p) / 0.26)) : 1.0;
     const mult = victoria
         ? Math.max(Math.pow(2, (0.5 - p) / VICTORIA_EXP) * MULT_VICTORIA * extraDificil, 0.05)
         : Math.max(Math.pow(2, (p - 0.5) / CASTIGO_EXP), 0.05);
     return {
         conq: baseConq * mult,
-        berries: baseBerries * mult
+        berries: baseBerries * mult,
     };
 }
 async function getMensajeContextualExplorar(victoria, escalon, margenKey) {
@@ -1761,7 +2050,7 @@ async function seleccionarNPCs(pcfUsuario, conq, factorF) {
     const rangos = { facil: [0.69, 0.88], medio: [0.32, 0.69], dificil: [0.07, 0.32] };
     for (const bucket of orden) {
         const [minP, maxP] = rangos[bucket];
-        let cand = npcs.filter(n => {
+        let cand = npcs.filter((n) => {
             if (elegidos.has(n.nombre)) return false;
             const p = n.pcf_final || n.pcf_calculado || 0;
             if (p <= 0) return false;
@@ -1770,7 +2059,7 @@ async function seleccionarNPCs(pcfUsuario, conq, factorF) {
         });
         if (cand.length === 0) {
             const probMedia = (minP + maxP) / 2;
-            const disponibles = npcs.filter(n => {
+            const disponibles = npcs.filter((n) => {
                 if (elegidos.has(n.nombre)) return false;
                 const p = n.pcf_final || n.pcf_calculado || 0;
                 if (p <= 0) return false;
@@ -1788,7 +2077,7 @@ async function seleccionarNPCs(pcfUsuario, conq, factorF) {
         }
         if (cand.length === 0 && pcfUsuario < 15) {
             cand = npcs
-                .filter(n => {
+                .filter((n) => {
                     if (elegidos.has(n.nombre)) return false;
                     const p = n.pcf_final || n.pcf_calculado || 0;
                     return p > 0;
@@ -1811,7 +2100,7 @@ async function seleccionarNPCs(pcfUsuario, conq, factorF) {
 
         // Red de seguridad: si la derrota (sin F) mandaría a 0 o negativo, buscar alternativa segura.
         if (!victoria && cast.conq > conq) {
-            const alternativos = npcs.filter(n => {
+            const alternativos = npcs.filter((n) => {
                 if (elegidos.has(n.nombre)) return false;
                 if (n.nombre === el.nombre) return false;
                 const p = n.pcf_final || n.pcf_calculado || 0;
@@ -1867,18 +2156,27 @@ async function seleccionarNPCs(pcfUsuario, conq, factorF) {
         const pcfNpcFinal = el.pcf_final || el.pcf_calculado || 0;
         const pcfU = aplicarVariacion(pcfUsuario);
         const pcfN = aplicarVariacion(pcfNpcFinal);
-        const gan = Math.max(pcfU, pcfN), per = Math.min(pcfU, pcfN);
+        const gan = Math.max(pcfU, pcfN),
+            per = Math.min(pcfU, pcfN);
         const margen = (gan - per) / per;
         const ratio = pcfNpcFinal / pcfUsuario;
         const escalon = getEscalon(ratio);
-        const margenKey = margen < 0.10 ? 'bajo' : margen < 0.30 ? 'medio' : 'alto';
+        const margenKey = margen < 0.1 ? 'bajo' : margen < 0.3 ? 'medio' : 'alto';
         const rec = calcularRecompensasExplorar(el, prob, true, bucket);
         resultado[bucket] = {
-            npc: el.nombre, nivel: el.nivel, pcf_npc: pcfNpcFinal, pcf_usuario: pcfUsuario,
-            prob, victoria, escalon, margen_key: margenKey,
-            recompensa_conq: rec.conq, recompensa_berries: rec.berries,
-            castigo_conq: cast.conq, castigo_berries: cast.berries,
-            forzado: forzadoTipo
+            npc: el.nombre,
+            nivel: el.nivel,
+            pcf_npc: pcfNpcFinal,
+            pcf_usuario: pcfUsuario,
+            prob,
+            victoria,
+            escalon,
+            margen_key: margenKey,
+            recompensa_conq: rec.conq,
+            recompensa_berries: rec.berries,
+            castigo_conq: cast.conq,
+            castigo_berries: cast.berries,
+            forzado: forzadoTipo,
         };
     }
     if (Object.keys(resultado).length < 2) return null;
@@ -1891,7 +2189,7 @@ async function puedeExplorar(user) {
     if (!user.ultimo_dia_exploracion || user.ultimo_dia_exploracion !== hoy) return { ok: true };
     const ahora = new Date();
     const utcMs = ahora.getTime();
-    const arMs = utcMs - (3 * 60 * 60 * 1000);
+    const arMs = utcMs - 3 * 60 * 60 * 1000;
     const manana = new Date(arMs);
     manana.setUTCDate(manana.getUTCDate() + 1);
     manana.setUTCHours(0, 0, 0, 0);
@@ -1913,7 +2211,7 @@ function formatTiempoRestante(ms) {
 function resolverDuelo(probRetador, retador, retado) {
     const probRetado = 1 - probRetador;
     const probDebil = Math.min(probRetador, probRetado);
-    const tieProb = Math.min(0.10, 0.10 * Math.sqrt(2 * probDebil));
+    const tieProb = Math.min(0.1, 0.1 * Math.sqrt(2 * probDebil));
     const probDebilFinal = Math.max(0, probDebil - tieProb);
     const r = Math.random();
     if (r < probDebilFinal) return { ganador: probRetador < probRetado ? retador : retado, empate: false };
@@ -1973,7 +2271,7 @@ async function ejecutarTimeoutDuelos() {
             const canal = row.evento_duelo_canal;
             const pcfRet = row.evento_duelo_pcf_retador;
             if (!retador || !retado) continue;
-            const claveDuelo = retador < retado ? (retador + '|' + retado) : (retado + '|' + retador);
+            const claveDuelo = retador < retado ? retador + '|' + retado : retado + '|' + retador;
             if (procesados.has(claveDuelo)) continue;
             procesados.add(claveDuelo);
             await limpiarEventoDuelo(retador);
@@ -1981,19 +2279,26 @@ async function ejecutarTimeoutDuelos() {
             const rU = await getUsuario(retador);
             const eU = retado ? await getUsuario(retado) : null;
             await crearDuelo({
-                retador, retado: retado || '', estado: 'expirado',
-                pcf_retador: pcfRet || null, pcf_retado: null, prob_retador: null,
-                ganador: null, monto: 0,
-                delta_retador: rU ? (rU.recompensa_delta || 0) : 0,
-                delta_retado: eU ? (eU.recompensa_delta || 0) : 0,
-                canal
+                retador,
+                retado: retado || '',
+                estado: 'expirado',
+                pcf_retador: pcfRet || null,
+                pcf_retado: null,
+                prob_retador: null,
+                ganador: null,
+                monto: 0,
+                delta_retador: rU ? rU.recompensa_delta || 0 : 0,
+                delta_retado: eU ? eU.recompensa_delta || 0 : 0,
+                canal,
             });
             if (rU) {
                 const t = await getTextoDuelo('expiracion');
                 await notificar(retador, rU.twitch_user_id, '⌛ ' + aplicarPlaceholders(t, { retador, retado: retado || '', monto: '0' }));
             }
         }
-    } catch (err) { console.error('❌ Error timeout duelos:', err); }
+    } catch (err) {
+        console.error('❌ Error timeout duelos:', err);
+    }
 }
 
 // ============================================
@@ -2052,7 +2357,8 @@ async function rachaSeMantiene(username, canal, ultimoDiaRacha, hoy) {
     if (!ultimoDiaRacha) return false;
     if (ultimoDiaRacha === hoy) return true;
     // ¿El canal streameó algún día entre ultimoDiaRacha (exclusive) y hoy (exclusive)?
-    const { data: streams } = await supabase.from('canal_dias_stream')
+    const { data: streams } = await supabase
+        .from('canal_dias_stream')
         .select('fecha')
         .eq('canal', canal)
         .gt('fecha', ultimoDiaRacha)
@@ -2070,7 +2376,8 @@ async function lurkCerrarBloque(username) {
     }
     // Claim atómico: solo el primer caller gana. Si otro ya limpió join_actual,
     // esta query devuelve 0 filas y salimos.
-    const { data: claim } = await supabase.from('lurkv2')
+    const { data: claim } = await supabase
+        .from('lurkv2')
         .update({ join_actual: null })
         .eq('usuario', username)
         .not('join_actual', 'is', null)
@@ -2132,7 +2439,7 @@ async function lurkCerrarBloque(username) {
     const updateReg = {
         minutos_hoy: totalDespues,
         postas_hoy: postasNuevas,
-        ultimo_chequeo: new Date().toISOString()
+        ultimo_chequeo: new Date().toISOString(),
     };
     if (postasNuevas >= 3) updateReg.completo_hoy = true;
     if (rachaNueva !== null) {
@@ -2154,7 +2461,19 @@ async function lurkCerrarBloque(username) {
         if (userPost) chequearHakiCambio('observacion', user.observacion || 0, userPost.observacion);
     }
 
-    console.log('📊 Lurk cerrado: ' + username + ' @ ' + canal + ' → ' + totalDespues + ' min, ' + postasNuevas + ' postas, +' + puntosNuevos + ' pts');
+    console.log(
+        '📊 Lurk cerrado: ' +
+            username +
+            ' @ ' +
+            canal +
+            ' → ' +
+            totalDespues +
+            ' min, ' +
+            postasNuevas +
+            ' postas, +' +
+            puntosNuevos +
+            ' pts'
+    );
 
     // Notificación de rango (global, basado en usuarios.observacion MAX)
     const userFresh = await getUsuario(username);
@@ -2162,7 +2481,11 @@ async function lurkCerrarBloque(username) {
         const supObs = await esSupremoObservacion(username);
         const rangoActual = getRangoObservacion(userFresh.observacion || 0, supObs);
         const regFresh = await getLurkReg(username);
-        const rangoNotif = regFresh ? (regFresh.rango_notificado === null || regFresh.rango_notificado === undefined ? -1 : regFresh.rango_notificado) : -1;
+        const rangoNotif = regFresh
+            ? regFresh.rango_notificado === null || regFresh.rango_notificado === undefined
+                ? -1
+                : regFresh.rango_notificado
+            : -1;
         if (rangoActual.idx === 0 && rangoNotif < 0 && (userFresh.observacion || 0) >= 1) {
             await notificar(username, userFresh.twitch_user_id, MENSAJES_RANGO_OBS[1]);
             await updateLurkReg(username, { rango_notificado: 0 });
@@ -2186,7 +2509,7 @@ async function inicializarDiaLurkCanal(username, canal) {
         puntos_hoy: 0,
         completo_hoy: false,
         avist_pendiente: 0,
-        ultimo_dia: hoy
+        ultimo_dia: hoy,
     });
     return await getLurkRegCanal(username, canal);
 }
@@ -2207,23 +2530,33 @@ async function canalEstaActivo(canal, canalDb) {
         return liveCache[canal].live;
     }
     const live = await checkLiveHelix(canal);
+    // Si Twitch falló, usar el último dato bueno y no guardar el error
+    if (live === null) return liveCache[canal] ? liveCache[canal].live : false;
     liveCache[canal] = { live, timestamp: ahora };
     return live;
 }
 
+// Devuelve true (en vivo), false (offline) o null (no se pudo saber)
 async function checkLiveHelix(canal) {
     try {
         const url = TWITCH_API_URL + '/streams?user_login=' + canal;
         const res = await fetch(url, {
             headers: {
                 'Client-ID': process.env.OPD_CLIENT_ID,
-                'Authorization': 'Bearer ' + getAccessToken()
-            }
+                Authorization: 'Bearer ' + getAccessToken(),
+            },
         });
-        if (!res.ok) return false;
+        if (!res.ok) {
+            console.error('Error live check ' + canal + ': HTTP ' + res.status);
+            return null;
+        }
         const data = await res.json();
-        return data.data && data.data.length > 0;
-    } catch (e) { console.error('Error live check:', e); return false; }
+        if (!Array.isArray(data.data)) return null;
+        return data.data.length > 0;
+    } catch (e) {
+        console.error('Error live check:', e);
+        return null;
+    }
 }
 // ============================================
 // SCAN DE CHATTERS
@@ -2241,16 +2574,43 @@ async function obtenerBroadcasterId(canal) {
         const res = await fetch(url, {
             headers: {
                 'Client-ID': process.env.OPD_CLIENT_ID,
-                'Authorization': 'Bearer ' + getAccessToken()
-            }
+                Authorization: 'Bearer ' + getAccessToken(),
+            },
         });
         if (!res.ok) return null;
         const data = await res.json();
-        const id = (data.data && data.data[0]) ? data.data[0].id : null;
+        const id = data.data && data.data[0] ? data.data[0].id : null;
         if (id) broadcasterIdsCache[canal] = { id, timestamp: Date.now() };
         return id;
     } catch (e) {
         console.error('❌ Error obtenerBroadcasterId:', e);
+        return null;
+    }
+}
+
+// Usuarios conectados al chat de un canal. null si no se pudo consultar.
+async function pedirChatters(canal) {
+    try {
+        const broadcasterId = await obtenerBroadcasterId(canal);
+        if (!broadcasterId) {
+            console.error('❌ No se pudo obtener broadcasterId de ' + canal);
+            return null;
+        }
+        const url = TWITCH_API_URL + '/chat/chatters?broadcaster_id=' + broadcasterId + '&moderator_id=' + config.botUserId + '&first=1000';
+        const res = await fetch(url, {
+            headers: {
+                'Client-ID': process.env.OPD_CLIENT_ID,
+                Authorization: 'Bearer ' + getAccessToken(),
+            },
+        });
+        if (!res.ok) {
+            console.error('❌ Error scan chatters (' + res.status + '):', await res.text());
+            return null;
+        }
+        const data = await res.json();
+        return (data.data || []).map((ch) => ch.user_login.toLowerCase());
+    } catch (e) {
+        console.error('❌ Error pidiendo chatters de ' + canal + ':', e);
         return null;
     }
 }
@@ -2263,14 +2623,18 @@ async function escanearChatters(canal) {
 
         // 1. ¿Está live el canal?
         const live = await checkLiveHelix(canal);
+        if (live === null) return; // sin respuesta de Twitch: no tocar nada, se reintenta después
         if (!live) {
             if (canalesEstadoScan[canal] === true) {
                 console.log('📺 Canal OFFLINE: ' + canal);
             }
             canalesEstadoScan[canal] = false;
             // Buscar SOLO los bloques abiertos en ESTE canal
-            const { data: abiertos } = await supabase.from('lurkv2')
-                .select('usuario').eq('canal_actual', canal).not('join_actual', 'is', null);
+            const { data: abiertos } = await supabase
+                .from('lurkv2')
+                .select('usuario')
+                .eq('canal_actual', canal)
+                .not('join_actual', 'is', null);
             if (abiertos && abiertos.length > 0) {
                 for (const a of abiertos) {
                     await lurkCerrarBloque(a.usuario);
@@ -2280,36 +2644,18 @@ async function escanearChatters(canal) {
             return;
         }
 
-        // 2. Canal live → pedir broadcaster ID y listar chatters
-        const broadcasterId = await obtenerBroadcasterId(canal);
-        if (!broadcasterId) {
-            console.error('❌ No se pudo obtener broadcasterId de ' + canal);
-            return;
-        }
-        const url = TWITCH_API_URL + '/chat/chatters?broadcaster_id=' + broadcasterId +
-            '&moderator_id=' + config.botUserId + '&first=1000';
-        const res = await fetch(url, {
-            headers: {
-                'Client-ID': process.env.OPD_CLIENT_ID,
-                'Authorization': 'Bearer ' + getAccessToken()
-            }
-        });
-        if (!res.ok) {
-            console.error('❌ Error scan chatters (' + res.status + '):', await res.text());
-            return;
-        }
-        const data = await res.json();
-        const chatters = data.data || [];
+        // 2. Canal live → listar chatters
+        const chatters = await pedirChatters(canal);
+        if (!chatters) return;
         canalesEstadoScan[canal] = true;
 
         // 3. Usuarios registrados
         const { data: usuariosDb } = await supabase.from('usuarios').select('username');
-        const usuariosSet = new Set((usuariosDb || []).map(u => u.username.toLowerCase()));
+        const usuariosSet = new Set((usuariosDb || []).map((u) => u.username.toLowerCase()));
 
         // 4. Registrados en el chat
         const enChat = new Set();
-        for (const ch of chatters) {
-            const u = ch.user_login.toLowerCase();
+        for (const u of chatters) {
             if (usuariosSet.has(u)) enChat.add(u);
         }
 
@@ -2330,13 +2676,15 @@ async function escanearChatters(canal) {
             await updateLurkV2(username, {
                 join_actual: new Date().toISOString(),
                 canal_actual: canal,
-                ultimo_chequeo: new Date().toISOString()
+                ultimo_chequeo: new Date().toISOString(),
             });
         }
 
         // 6. Cerrar bloques huérfanos (registrados que ya no están en el chat)
-        const { data: conBloque } = await supabase.from('lurkv2')
-            .select('usuario, canal_actual, ultimo_chequeo').not('join_actual', 'is', null);
+        const { data: conBloque } = await supabase
+            .from('lurkv2')
+            .select('usuario, canal_actual, ultimo_chequeo')
+            .not('join_actual', 'is', null);
         if (conBloque) {
             for (const row of conBloque) {
                 if (enChat.has(row.usuario) || !usuariosSet.has(row.usuario)) continue;
@@ -2349,21 +2697,24 @@ async function escanearChatters(canal) {
             }
         }
     } catch (err) {
-        console.error('❌ Error escanearChatters:', err);
+        await reportarError('escanearChatters-' + canal, err);
     }
 }
 
 function msHastaProximoScan() {
     const ahora = new Date();
     const utcMs = ahora.getTime();
-    const arMs = utcMs - (3 * 60 * 60 * 1000);
+    const arMs = utcMs - 3 * 60 * 60 * 1000;
     const arg = new Date(arMs);
     const minutosTotales = arg.getUTCHours() * 60 + arg.getUTCMinutes() + arg.getUTCSeconds() / 60;
     let proximo = null;
     for (let h = 0; h < 24 && proximo === null; h++) {
         for (const m of [1, 21, 41]) {
             const t = h * 60 + m;
-            if (t > minutosTotales) { proximo = t; break; }
+            if (t > minutosTotales) {
+                proximo = t;
+                break;
+            }
         }
     }
     if (proximo === null) proximo = 24 * 60 + 1;
@@ -2374,8 +2725,11 @@ async function programarProximoScan() {
     const ms = msHastaProximoScan();
     setTimeout(async () => {
         for (const canal of CANALES_CON_LURK) {
-            try { await escanearChatters(canal); }
-            catch (e) { console.error('Error scan ' + canal + ':', e); }
+            try {
+                await escanearChatters(canal);
+            } catch (e) {
+                console.error('Error scan ' + canal + ':', e);
+            }
         }
         programarProximoScan();
     }, ms);
@@ -2390,23 +2744,37 @@ async function cerrarDiaObservacion(fechaAnterior) {
     }
     const canalesConStream = new Set(streamsAyer.map(r => r.canal));
 
-    // Para cada canal con stream ayer, avanzar vigencia de sus usuarios en lurkreg_canal
-    let totalUsers = 0;
+    // Contar total de filas a procesar (solo para el log de progreso)
+    let totalFilas = 0;
+    for (const canal of canalesConStream) {
+        const { count } = await supabase.from('lurkreg_canal')
+            .select('*', { count: 'exact', head: true }).eq('canal', canal);
+        totalFilas += count || 0;
+    }
+    console.log('📅 Cierre ' + fechaAnterior + ': procesando ' + totalFilas + ' filas en ' + canalesConStream.size + ' canal(es)...');
+
+    let procesadas = 0;
+    const inicio = Date.now();
     for (const canal of canalesConStream) {
         const { data: filas } = await supabase.from('lurkreg_canal')
             .select('usuario').eq('canal', canal);
         for (const f of (filas || [])) {
             await avanzarVigencia(f.usuario, canal);
-            totalUsers++;
+            procesadas++;
+            if (procesadas % 10 === 0) {
+                console.log('📅 Cierre ' + fechaAnterior + ': ' + procesadas + '/' + totalFilas + ' procesadas');
+            }
         }
     }
-    console.log('📅 Cierre ' + fechaAnterior + ': vigencia avanzada para ' + totalUsers + ' filas (canales: ' + Array.from(canalesConStream).join(', ') + ')');
+    const duracionMs = Date.now() - inicio;
+    console.log('📅 Cierre ' + fechaAnterior + ': vigencia avanzada para ' + procesadas + ' filas en ' + (duracionMs / 1000).toFixed(1) + 's (canales: ' + Array.from(canalesConStream).join(', ') + ')');
 }
 // Cierra automáticamente los bloques que ya alcanzaron 60 min (3 postas completas).
 // Corre cada 2 min para minimizar latencia.
 async function cerrarBloquesCompletos() {
     try {
-        const { data: abiertos } = await supabase.from('lurkv2')
+        const { data: abiertos } = await supabase
+            .from('lurkv2')
             .select('usuario, canal_actual, join_actual')
             .not('join_actual', 'is', null);
         if (!abiertos || abiertos.length === 0) return;
@@ -2428,7 +2796,17 @@ async function cerrarBloquesCompletos() {
                 const puntosNuevos = calcularPuntosPostas(postasAntes, postasActuales);
                 await agregarPuntosObservacionNueva(row.usuario, row.canal_actual, puntosNuevos);
                 await updateLurkRegCanal(row.usuario, row.canal_actual, { postas_hoy: postasActuales });
-                console.log('📊 Acreditación parcial: ' + row.usuario + ' @ ' + row.canal_actual + ' → ' + postasActuales + ' postas, +' + puntosNuevos + ' pts');
+                console.log(
+                    '📊 Acreditación parcial: ' +
+                        row.usuario +
+                        ' @ ' +
+                        row.canal_actual +
+                        ' → ' +
+                        postasActuales +
+                        ' postas, +' +
+                        puntosNuevos +
+                        ' pts'
+                );
             }
             if (postasActuales >= 1 && reg.avist_pendiente > 0) {
                 await agregarPuntosObservacionNueva(row.usuario, row.canal_actual, reg.avist_pendiente);
@@ -2436,7 +2814,9 @@ async function cerrarBloquesCompletos() {
                 console.log('📊 Avist acreditado: ' + row.usuario + ' @ ' + row.canal_actual + ' +' + reg.avist_pendiente + ' pts');
             }
         }
-    } catch (e) { console.error('❌ Error cerrarBloquesCompletos:', e); }
+    } catch (e) {
+        console.error('❌ Error cerrarBloquesCompletos:', e);
+    }
 }
 async function lurkChequeoPeriodico() {
     try {
@@ -2456,18 +2836,14 @@ async function lurkChequeoPeriodico() {
             if (liveMin >= LURK_LIVE_MINIMO && c.dia_contado_2h !== hoy) {
                 updateC.dia_contado_2h = hoy;
                 // Registrar en canal_dias_stream
-                await supabase.from('canal_dias_stream').upsert(
-                    { canal: c.canal, fecha: hoy },
-                    { onConflict: 'canal,fecha' }
-                );
+                await supabase.from('canal_dias_stream').upsert({ canal: c.canal, fecha: hoy }, { onConflict: 'canal,fecha' });
                 console.log('📺 Día con stream contado: ' + c.canal + ' → ' + hoy);
             }
             await updateCanal(c.canal, updateC);
         }
 
         // 2. Cierre del día anterior (una sola vez por día)
-        const { data: flag } = await supabase.from('bot_config')
-            .select('valor').eq('clave', 'cierre_dia_ultimo').maybeSingle();
+        const { data: flag } = await supabase.from('bot_config').select('valor').eq('clave', 'cierre_dia_ultimo').maybeSingle();
         if (!flag || flag.valor !== ayer) {
             await cerrarDiaObservacion(ayer);
             await supabase.from('bot_config').upsert({ clave: 'cierre_dia_ultimo', valor: ayer });
@@ -2476,8 +2852,7 @@ async function lurkChequeoPeriodico() {
         // 3. Reset de avist_pendiente del día anterior (para que no quede colgado)
         // y reset de contadores diarios de canales que no se inicializaron hoy.
         // Solo para filas cuyo ultimo_dia < hoy.
-        const { data: desfasados } = await supabase.from('lurkreg_canal')
-            .select('id, usuario, canal').lt('ultimo_dia', hoy);
+        const { data: desfasados } = await supabase.from('lurkreg_canal').select('id, usuario, canal').lt('ultimo_dia', hoy);
         if (desfasados && desfasados.length > 0) {
             for (const d of desfasados) {
                 await inicializarDiaLurkCanal(d.usuario, d.canal);
@@ -2486,15 +2861,17 @@ async function lurkChequeoPeriodico() {
 
         // 4. Historial global (analytics legacy) — se mantiene actualizándose
         // para no romper nada que todavía lea dias_con_stream
-        const { data: canalesConUmbral } = await supabase.from('canales')
-            .select('canal').eq('dia_contado_2h', hoy).limit(1);
+        const { data: canalesConUmbral } = await supabase.from('canales').select('canal').eq('dia_contado_2h', hoy).limit(1);
         const huboDiaConStream = canalesConUmbral && canalesConUmbral.length > 0;
         if (huboDiaConStream) {
-            const { data: ds } = await supabase.from('bot_config')
-                .select('valor').eq('clave', 'dias_con_stream').maybeSingle();
+            const { data: ds } = await supabase.from('bot_config').select('valor').eq('clave', 'dias_con_stream').maybeSingle();
             let dias = [];
             if (ds && ds.valor) {
-                try { dias = JSON.parse(ds.valor); } catch (e) { dias = []; }
+                try {
+                    dias = JSON.parse(ds.valor);
+                } catch (e) {
+                    dias = [];
+                }
             }
             if (!dias.includes(hoy)) {
                 dias.push(hoy);
@@ -2503,7 +2880,9 @@ async function lurkChequeoPeriodico() {
                 await supabase.from('bot_config').upsert({ clave: 'dias_con_stream', valor: JSON.stringify(dias) });
             }
         }
-    } catch (err) { console.error('❌ Error lurk chequeo:', err); }
+    } catch (err) {
+        await reportarError('lurkChequeoPeriodico', err);
+    }
 }
 
 // ============================================
@@ -2516,7 +2895,7 @@ let npcUltimoAnuncio = null;
 let npcVentanaHasta = null;
 
 async function cargarEstadoNpc() {
-    const ciclo = getFechaNpc();
+    const ciclo = getFechaNpc(); // el ciclo cambia a las 03:00 hora argentina
     const { data } = await supabase.from('npc_evento').select('*').eq('fecha_ciclo', ciclo).maybeSingle();
     if (data) {
         npcCicloActual = ciclo;
@@ -2530,25 +2909,40 @@ async function cargarEstadoNpc() {
         npcUsadosCiclo = [];
         npcUltimoAnuncio = null;
         npcVentanaHasta = null;
-        await supabase.from('npc_evento').upsert([{
-            fecha_ciclo: ciclo, npc_actual: null, npcs_usados: [],
-            ultimo_anuncio: null, ventana_hasta: null
-        }], { onConflict: 'fecha_ciclo' });
+        await supabase.from('npc_evento').upsert(
+            [
+                {
+                    fecha_ciclo: ciclo,
+                    npc_actual: null,
+                    npcs_usados: [],
+                    ultimo_anuncio: null,
+                    ventana_hasta: null,
+                },
+            ],
+            { onConflict: 'fecha_ciclo' }
+        );
     }
 }
 
 async function guardarEstadoNpc() {
     if (!npcCicloActual) return;
-    await supabase.from('npc_evento').upsert([{
-        fecha_ciclo: npcCicloActual,
-        npc_actual: npcActual,
-        npcs_usados: npcUsadosCiclo,
-        ultimo_anuncio: npcUltimoAnuncio,
-        ventana_hasta: npcVentanaHasta
-    }], { onConflict: 'fecha_ciclo' });
+    await supabase.from('npc_evento').upsert(
+        [
+            {
+                fecha_ciclo: npcCicloActual,
+                npc_actual: npcActual,
+                npcs_usados: npcUsadosCiclo,
+                ultimo_anuncio: npcUltimoAnuncio,
+                ventana_hasta: npcVentanaHasta,
+            },
+        ],
+        { onConflict: 'fecha_ciclo' }
+    );
 }
 
 async function anunciarNpc() {
+    // Cambió el día del ciclo: arrancar con la lista de NPCs usados que corresponde
+    if (getFechaNpc() !== npcCicloActual) await cargarEstadoNpc();
     if (npcUltimoAnuncio) {
         const desdeUlt = Date.now() - new Date(npcUltimoAnuncio).getTime();
         if (desdeUlt < 55 * 60 * 1000) return;
@@ -2571,7 +2965,7 @@ async function anunciarNpc() {
 
     const { data: todos } = await supabase.from('npcs').select('nombre, episodio_anime');
     if (!todos || todos.length === 0) return;
-    const disponibles = todos.filter(n => {
+    const disponibles = todos.filter((n) => {
         if (npcUsadosCiclo.includes(n.nombre)) return false;
         if (NPCS_EXCLUIDOS_AVISTAMIENTO.includes(n.nombre)) return false;
         if (!pasaFiltroEpisodio({ episodio_anime: n.episodio_anime }, filtroGlobal)) return false;
@@ -2588,12 +2982,17 @@ async function anunciarNpc() {
     npcVentanaHasta = new Date(Date.now() + NPC_VENTANA_MINUTOS * 60000).toISOString();
     await guardarEstadoNpc();
     const canales = await getCanales();
-    const msg = '👁️ ¡' + npcActual + ' apareció! Susurrá "!personaje ' + npcActual.toLowerCase() + '" (tenés ' + NPC_VENTANA_MINUTOS + ' min) 👁️';
+    const msg =
+        '👁️ ¡' + npcActual + ' apareció! Susurrá "!personaje ' + npcActual.toLowerCase() + '" (tenés ' + NPC_VENTANA_MINUTOS + ' min) 👁️';
     for (const c of canales) {
         if (!c.bot_activo) continue;
         const live = await checkLiveHelix(c.canal);
         if (!live) continue;
-        try { client.say(c.canal, msg); } catch (e) { console.error('Error NPC msg:', e); }
+        try {
+            client.say(c.canal, msg);
+        } catch (e) {
+            console.error('Error NPC msg:', e);
+        }
     }
     console.log('👁️ NPC anunciado: ' + npcActual);
 }
@@ -2601,7 +3000,7 @@ async function anunciarNpc() {
 function msHastaProximoMedia() {
     const ahora = new Date();
     const utcMs = ahora.getTime();
-    const arMs = utcMs - (3 * 60 * 60 * 1000);
+    const arMs = utcMs - 3 * 60 * 60 * 1000;
     const arDate = new Date(arMs);
     const minutos = arDate.getUTCMinutes();
     const segundos = arDate.getUTCSeconds();
@@ -2614,8 +3013,11 @@ function msHastaProximoMedia() {
 async function programarProximoNpc() {
     const ms = msHastaProximoMedia();
     setTimeout(async () => {
-        try { await anunciarNpc(); }
-        catch (e) { console.error('Error NPC:', e); }
+        try {
+            await anunciarNpc();
+        } catch (e) {
+            console.error('Error NPC:', e);
+        }
         programarProximoNpc();
     }, ms);
 }
@@ -2675,16 +3077,21 @@ async function procesarPersonaje(username, nombreIngresado, fromUserId, esChat, 
     if (algunCanalConPosta) {
         await responder('👁️ ¡Bien visto! +2 de Haki de Observación para vos.', '✅ +2 Observación 👁️');
     } else {
-        await responder('👁️ ¡Acertaste! Aunque... hace falta que estés al menos 10 min en el stream. Cuando llegues, te sumo los puntos.', '✅ Correcto, pero necesitás 10 min en el chat 👁️');
+        await responder(
+            '👁️ ¡Acertaste! Aunque... hace falta que estés al menos 10 min en el stream. Cuando llegues, te sumo los puntos.',
+            '✅ Correcto, pero necesitás 10 min en el chat 👁️'
+        );
     }
 }
 // ============================================
 // AYUDA
 // ============================================
-const AYUDA_MENU = '📖 AYUDA op_d_bot — 💬 !ayudachat → Comandos de chat — 📩 !ayudasusurro → Comandos de susurro — 🔍 !ayuda <tema> → Detalle de un tema. Temas: observacion, armadura, conquistador, explorar, fruta, duelos, infoop, rangos, recompensas, coliseo';
+const AYUDA_MENU =
+    '📖 AYUDA op_d_bot — 💬 !ayudachat → Comandos de chat — 📩 !ayudasusurro → Comandos de susurro — 🔍 !ayuda <tema> → Detalle de un tema. Temas: observacion, armadura, conquistador, explorar, fruta, duelos, infoop, rangos, recompensas, coliseo';
 
 const AYUDA_TEMAS = {
-    observacion: '📡 HAKI DE OBSERVACIÓN\n' +
+    observacion:
+        '📡 HAKI DE OBSERVACIÓN\n' +
         'Se entrena estando presente en el chat del stream.\n' +
         '• Hitos de tiempo: 10 min (1ra posta), 30 min (2da posta) y 60 min (3ra posta).\n' +
         '• Al llegar a cada posta ganás puntos automáticamente (1, 1 y 2 puntos).\n' +
@@ -2692,18 +3099,21 @@ const AYUDA_TEMAS = {
         '• Completar las 3 postas mantiene tu racha y te da un bonus.\n' +
         '⚠️ IMPORTANTE: Twitch deja de registrar tu presencia en el chat si pasás 20 minutos sin escribir. Aunque estés viendo el stream, no se te cuentan los minutos. Para que el bot te cuente, escribí algo cada tanto.\n' +
         '• Mirá tu progreso con !observacion y los canales activos con !canaleson.',
-    armadura: '🛡️ HAKI DE ARMADURA\n' +
+    armadura:
+        '🛡️ HAKI DE ARMADURA\n' +
         'Se entrena con !op (máx 3 veces por día, cooldown 10 min).\n' +
         '• Cada !op hace una tirada según tu rango (puede sumar o restar).\n' +
         '• Completar los 3 !op del día da bonus diario.\n' +
         '• Días seguidos entrenando = bonus por racha.\n' +
         '• Si un día no entrenás, al siguiente perdés puntos.',
-    conquistador: '⚜️ HAKI DE CONQUISTADOR\n' +
+    conquistador:
+        '⚜️ HAKI DE CONQUISTADOR\n' +
         'Se entrena explorando y duelando.\n' +
         '• Ganás Conquistador al ganar exploraciones (!explorar → !combatir).\n' +
         '• Se gana/pierde Conquistador en duelos (!retar @usuario).\n' +
         '• Perdés Conquistador si te retirás durante una exploración.',
-    explorar: '🗺️ EXPLORACIÓN\n' +
+    explorar:
+        '🗺️ EXPLORACIÓN\n' +
         'Se usa por susurro (!explorar), 1 vez por día.\n' +
         '• Te aparecen 3 caminos con dificultades distintas.\n' +
         '• Elegís uno (!facil / !medio / !dificil).\n' +
@@ -2711,33 +3121,39 @@ const AYUDA_TEMAS = {
         '• Al combatir ganás/perdés Conquistador y Berries según el resultado.\n' +
         '• Si te retirás en fases posteriores, perdés Conquistador.\n' +
         '• Las recompensas dependen de tu rango de Conquistador: a menor rango, más ganás (para poder subir rápido).',
-    fruta: '🍎 FRUTAS DEL DIABLO\n' +
+    fruta:
+        '🍎 FRUTAS DEL DIABLO\n' +
         'Buscás frutas con !fruta (máx 5 intentos por día).\n' +
         '• Si encontrás una, elegís !comer o !rechazar.\n' +
         '• Algunas tienen evento: primero !si/!no, después !pelear/!huir.\n' +
         '• Si tenés un evento pendiente, usá !frutapendiente para retomarlo.\n' +
         '• Solo podés tener 1 fruta a la vez.\n' +
         '• Algunas frutas raras las tienen otros usuarios. ¡Competí por ellas!',
-    duelos: '⚔️ DUELOS\n' +
+    duelos:
+        '⚔️ DUELOS\n' +
         'Retás a otros con !retar @usuario (chat o susurro).\n' +
         '• El retado tiene 2 min para !aceptarduelo o !rechazarduelo.\n' +
         '• El ganador se lleva Berries del perdedor (según recompensas).\n' +
         '• Máx 10 duelos por día, 3 contra la misma persona.\n' +
         '• El ganador también gana Conquistador (1 a 3 según lo parejo del duelo).',
-    infoop: '📊 TU INFO (!infoop)\n' +
+    infoop:
+        '📊 TU INFO (!infoop)\n' +
         'Muestra: 🍎 fruta | 🛡️ Armadura | 👁️ Observación | ⚜️ Conquistador | 🏴‍☠️💰 recompensa.\n' +
         '• En chat muestra tu info resumida (actualiza tu recompensa pública).\n' +
         '• Por susurro muestra tu info detallada.\n' +
         '• !infoop @usuario muestra info resumida de otro.',
-    rangos: '🎖️ RANGOS DE HAKI\n' +
+    rangos:
+        '🎖️ RANGOS DE HAKI\n' +
         'Armadura y Observación: No despertado (0) → Despertado (40) → Básico (70) → Avanzado (90) → Supremo (100+).\n' +
         'Conquistador: No despertado (0) → Despertado (60) → Básico (80) → Avanzado (95) → Supremo (100+).\n' +
         'Los Supremos son solo unos pocos.',
-    recompensas: '🏴‍☠️💰 RECOMPENSAS\n' +
+    recompensas:
+        '🏴‍☠️💰 RECOMPENSAS\n' +
         'Tu recompensa crece con tus stats y con lo que ganás (o perdés) en eventos.\n' +
         '• En chat: se actualiza tu recompensa pública (la que ven otros).\n' +
         '• Por susurro: ves tu recompensa real siempre actualizada.',
-    coliseo: '🏟️ COLISEO\n' +
+    coliseo:
+        '🏟️ COLISEO\n' +
         'Se abre con !coliseo (solo el streamer del canal o el dueño global pueden abrirlo).\n' +
         '• Ventana de 3 minutos para inscribirte con !coliseo. Máximo 12 participantes.\n' +
         '• Requisito: tener al menos 5 de Conquistador.\n' +
@@ -2745,13 +3161,26 @@ const AYUDA_TEMAS = {
         '• Si son 2, es un 1v1. Si son 3 o más, pelean todos contra todos (Battle Royale).\n' +
         '• El ganador se lleva la mayor parte del pozo. El 2º (si son 5+) también recibe premio.\n' +
         '• Si solo hay 1 inscripto o los rivales no están parejos (<15% chance), el Coliseo se cancela sin cobrar.\n' +
-        '• Mientras estás en el Coliseo no podés usar !op, !fruta, !comer, !pelear, !retar, !aceptarduelo ni !explorar.'
+                '• Mientras estás en el Coliseo no podés usar !op, !fruta, !comer, !pelear, !retar, !aceptarduelo ni !explorar.',
+    pirata: '🏴‍☠️ FACCIÓN PIRATA\n' +
+        '• !pirata → te volvés pirata libre (sin crew).\n' +
+        '• !pirata <canal> → te unís al crew de ese canal (necesitás al menos 1h de lurk hoy ahí).\n' +
+        '• Hay 3 rangos piratas según recompensa: Supernova ($300M+), Shichibukai ($1B+), Yonko ($3B+).\n' +
+        '• Si eras marino, !pirata te saca de la Marina al instante.',
+    marina: '⚓ FACCIÓN MARINA\n' +
+        '• !marino → pedís unirte (el almirante debe aprobarte con !unir).\n' +
+        '• Los marinos tienen su propio ranking: Capitán ($100M+), Vicealmirante ($1B+), Almirante ($3B+), Almirante de Flota ($5B+).\n' +
+        '• !pirata te saca de la Marina cuando quieras.'
 };
-const AYUDA_CHAT = '💬 COMANDOS DE CHAT 🎮 !op → Entrena Haki 📊 !infoop → Tu info 🍎 !fruta → Busca fruta ⏳ !frutapendiente → Ver pendiente ⚔️ !retar @usuario → Duelo 🏆 !historial @usuario';
-const AYUDA_CHAT_STREAMER = '💬 COMANDOS DE CHAT 🎮 !op → Entrena Haki 📊 !infoop → Tu info 🍎 !fruta → Busca fruta ⚔️ !retar @usuario → Duelo 🏆 !historial @usuario 🔴 !offop / 🟢 !onop';
-const AYUDA_SUSURRO = '📩 COMANDOS DE SUSURRO (o chat de op_d_bot) 🗺️ !explorar ⏳ !exploracionpendiente ⚔️ !duelopendiente 📊 !infoop 👤 !infoop @usuario 🔄 !actualizacion 📡 !observacion 📡 !canaleson 👁️ !personaje <nombre>';
+const AYUDA_CHAT =
+    '💬 COMANDOS DE CHAT 🎮 !op → Entrena Haki 📊 !infoop → Tu info 🍎 !fruta → Busca fruta ⏳ !frutapendiente → Ver pendiente ⚔️ !retar @usuario → Duelo 🏆 !historial @usuario';
+const AYUDA_CHAT_STREAMER =
+    '💬 COMANDOS DE CHAT 🎮 !op → Entrena Haki 📊 !infoop → Tu info 🍎 !fruta → Busca fruta ⚔️ !retar @usuario → Duelo 🏆 !historial @usuario 🔴 !offop / 🟢 !onop';
+const AYUDA_SUSURRO =
+    '📩 COMANDOS DE SUSURRO (o chat de op_d_bot) 🗺️ !explorar ⏳ !exploracionpendiente ⚔️ !duelopendiente 📊 !infoop 👤 !infoop @usuario 🔄 !actualizacion 📡 !observacion 📡 !canaleson 👁️ !personaje <nombre>';
 
-const MENSAJE_BIENVENIDA = '👋 ¡Bienvenido/a a la tripulación! Lo básico:\n' +
+const MENSAJE_BIENVENIDA =
+    '👋 ¡Bienvenido/a a la tripulación! Lo básico:\n' +
     '🛡️ !op → Entrena Armadura (3/día, cd 10 min)\n' +
     '🍎 !fruta → Busca fruta (5 intentos/día, cd 10 min)\n' +
     '📡 Mirá streams con el bot → Sube Observación (postas a los 10, 30 y 60 min)\n' +
@@ -2766,7 +3195,7 @@ const MENSAJE_BIENVENIDA = '👋 ¡Bienvenido/a a la tripulación! Lo básico:\n
 const client = new tmi.Client({
     options: { debug: false },
     identity: { username: config.botName, password: config.oauth },
-    channels: [config.channelName, 'op_d_bot', 'lenno_ap', 'pepeecr']
+    channels: [config.channelName, 'op_d_bot', 'lenno_ap', 'pepeecr'],
 });
 
 // Wrapper: loguea y manda vía Helix para que aparezca el emblema de bot.
@@ -2775,10 +3204,15 @@ const _originalSay = client.say.bind(client);
 client.say = (channel, message) => {
     const canal = channel.replace('#', '').toLowerCase();
     console.log('💬 Bot → ' + canal + ': ' + message.replace(/\n/g, ' | '));
-    return sayViaHelix(canal, message).catch((e) => {
-        console.error('❌ sayViaHelix falló en ' + canal + ': ' + e.message + ' → fallback a IRC');
-        return _originalSay(channel, message);
-    });
+    return sayViaHelix(canal, message)
+        .catch((e) => {
+            console.error('❌ sayViaHelix falló en ' + canal + ': ' + e.message + ' → fallback a IRC');
+            return _originalSay(channel, message);
+        })
+        .catch((e) => {
+            // Fallaron los dos caminos: se pierde este mensaje, pero el bot sigue andando.
+            console.error('❌ No se pudo enviar el mensaje a ' + canal + ': ' + ((e && e.message) || e));
+        });
 };
 
 // ============================================
@@ -2790,7 +3224,9 @@ client.on('join', async (channel, username, self) => {
     if (!canalTieneLurk(canal)) return;
     try {
         await lurkJoin(username.toLowerCase(), canal);
-    } catch (e) { console.error('Error lurk join:', e); }
+    } catch (e) {
+        console.error('Error lurk join:', e);
+    }
 });
 
 client.on('part', async (channel, username, self) => {
@@ -2799,13 +3235,20 @@ client.on('part', async (channel, username, self) => {
     if (!canalTieneLurk(canal)) return;
     try {
         await lurkPart(username.toLowerCase(), canal);
-    } catch (e) { console.error('Error lurk part:', e); }
+    } catch (e) {
+        console.error('Error lurk part:', e);
+    }
 });
 
 // ============================================
 // SUSURROS IRC
 // ============================================
-client.on('whisper', async (from, userstate, message, self) => {
+client.on('whisper', (from, userstate, message, self) => {
+    const claves = self ? [] : clavesDeTurno(from.replace('#', ''), message);
+    return conTurno(claves, () => atenderSusurro(from, userstate, message, self));
+});
+
+async function atenderSusurro(from, userstate, message, self) {
     if (self) return;
     const fromUser = from.startsWith('#') ? from.slice(1) : from;
     const twitchUserId = userstate['user-id'];
@@ -2829,7 +3272,7 @@ client.on('whisper', async (from, userstate, message, self) => {
         const fakeEvent = {
             from_user_id: twitchUserId,
             from_user_login: fromUser,
-            whisper: { text: message }
+            whisper: { text: message },
         };
         await handleWhisper(fakeEvent);
         if (eraPrimeraVez && twitchUserId) {
@@ -2838,8 +3281,10 @@ client.on('whisper', async (from, userstate, message, self) => {
                 await sendWhisper(twitchUserId, MENSAJE_BIENVENIDA, true);
             }
         }
-    } catch (err) { console.error('❌ Error whisper:', err); }
-});
+    } catch (err) {
+        console.error('❌ Error whisper:', err);
+    }
+}
 
 // ============================================
 // ENVIAR NOTIFICACIÓN (solo si ya susurró antes)
@@ -2850,7 +3295,9 @@ async function notificar(username, toUserId, message) {
         const u = await getUsuario(username);
         if (!u || !u.ha_susurrado) return;
         await sendWhisper(toUserId, message);
-    } catch (e) { console.error('Error notificar:', e); }
+    } catch (e) {
+        console.error('Error notificar:', e);
+    }
 }
 
 // ============================================
@@ -2868,10 +3315,10 @@ async function sendWhisper(toUserId, message, forzarSusurro) {
             method: 'POST',
             headers: {
                 'Client-ID': process.env.OPD_CLIENT_ID,
-                'Authorization': 'Bearer ' + getAccessToken(),
-                'Content-Type': 'application/json'
+                Authorization: 'Bearer ' + getAccessToken(),
+                'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ message })
+            body: JSON.stringify({ message }),
         });
         if (response.status === 204) {
             console.log('✅ Susurro → ' + toUserId + ': ' + message.replace(/\n/g, ' | '));
@@ -2885,7 +3332,6 @@ async function sendWhisper(toUserId, message, forzarSusurro) {
         return false;
     }
 }
-
 
 // ============================================
 // APP TOKEN + ENVÍO VÍA HELIX (para el emblema de bot)
@@ -2905,14 +3351,20 @@ async function pedirAppToken() {
     params.append('grant_type', 'client_credentials');
     const body = params.toString();
     const resp = await new Promise((resolve, reject) => {
-        const req = https.request({
-            hostname: 'id.twitch.tv', port: 443, path: '/oauth2/token', method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) }
-        }, (res) => {
-            let data = '';
-            res.on('data', c => data += c);
-            res.on('end', () => resolve({ status: res.statusCode, body: data }));
-        });
+        const req = https.request(
+            {
+                hostname: 'id.twitch.tv',
+                port: 443,
+                path: '/oauth2/token',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+            },
+            (res) => {
+                let data = '';
+                res.on('data', (c) => (data += c));
+                res.on('end', () => resolve({ status: res.statusCode, body: data }));
+            }
+        );
         req.on('error', reject);
         req.write(body);
         req.end();
@@ -2922,7 +3374,7 @@ async function pedirAppToken() {
     if (!parsed.access_token) throw new Error('AppToken sin access_token');
     return {
         access_token: parsed.access_token,
-        expires_at: Date.now() + (parsed.expires_in * 1000)
+        expires_at: Date.now() + parsed.expires_in * 1000,
     };
 }
 
@@ -2931,14 +3383,17 @@ async function guardarAppToken(tokens) {
     const { error } = await supabase.from('app_meta').upsert({
         id: 'app',
         enc_data: blob,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
     });
     if (error) throw new Error('Error guardando app token en app_meta: ' + error.message);
 }
 
 async function cargarAppTokenDeDB() {
     const { data, error } = await supabase.from('app_meta').select('enc_data').eq('id', 'app').limit(1);
-    if (error) { console.error('Error leyendo app_meta (app):', error.message); return null; }
+    if (error) {
+        console.error('Error leyendo app_meta (app):', error.message);
+        return null;
+    }
     if (!data || data.length === 0 || !data[0].enc_data) return null;
     try {
         return JSON.parse(descifrar(data[0].enc_data));
@@ -2965,20 +3420,32 @@ async function avisarAppTokenRenovado(app) {
 async function inicializarAppToken() {
     console.log('🔑 Inicializando app token...');
     let app = await cargarAppTokenDeDB();
-    const restanteMs = app ? (app.expires_at - Date.now()) : -1;
+    const restanteMs = app ? app.expires_at - Date.now() : -1;
     if (!app || restanteMs <= 24 * 3600 * 1000) {
-        const motivo = !app ? 'no hay en app_meta' : (restanteMs <= 0 ? 'ya venció' : 'faltan ≤ 24h');
+        const motivo = !app ? 'no hay en app_meta' : restanteMs <= 0 ? 'ya venció' : 'faltan ≤ 24h';
         console.log('⏳ App token ' + motivo + ' → pidiendo uno nuevo...');
         app = await pedirAppToken();
         try {
             await guardarAppToken(app);
-            console.log('💾 App token guardado en app_meta. Expira en ' + ((app.expires_at - Date.now()) / 86400000).toFixed(1) + ' días (' + fmtFecha(app.expires_at) + ').');
+            console.log(
+                '💾 App token guardado en app_meta. Expira en ' +
+                    ((app.expires_at - Date.now()) / 86400000).toFixed(1) +
+                    ' días (' +
+                    fmtFecha(app.expires_at) +
+                    ').'
+            );
             await avisarAppTokenRenovado(app);
         } catch (e) {
             console.error('❌ CRÍTICO: app token OK pero no se pudo guardar en app_meta:', e.message);
         }
     } else {
-        console.log('🔑 App token cargado de app_meta. Expira en ' + (restanteMs / 86400000).toFixed(1) + ' días (' + fmtFecha(app.expires_at) + ').');
+        console.log(
+            '🔑 App token cargado de app_meta. Expira en ' +
+                (restanteMs / 86400000).toFixed(1) +
+                ' días (' +
+                fmtFecha(app.expires_at) +
+                ').'
+        );
     }
     appTokenCache = { token: app.access_token, expiresAt: app.expires_at };
     console.log('✅ App token listo.');
@@ -2993,7 +3460,13 @@ async function renovarAppTokenSiHaceFalta() {
         const nuevo = await pedirAppToken();
         try {
             await guardarAppToken(nuevo);
-            console.log('💾 App token guardado. Expira en ' + ((nuevo.expires_at - Date.now()) / 86400000).toFixed(1) + ' días (' + fmtFecha(nuevo.expires_at) + ').');
+            console.log(
+                '💾 App token guardado. Expira en ' +
+                    ((nuevo.expires_at - Date.now()) / 86400000).toFixed(1) +
+                    ' días (' +
+                    fmtFecha(nuevo.expires_at) +
+                    ').'
+            );
             await avisarAppTokenRenovado(nuevo);
         } catch (e) {
             console.error('❌ CRÍTICO: app token renovado pero no se pudo guardar:', e.message);
@@ -3010,14 +3483,16 @@ function getAppToken() {
     }
     // Fallback: pedir uno (solo si no se inicializó o si el cache venció justo)
     if (appTokenPromise) return appTokenPromise;
-    appTokenPromise = pedirAppToken().then((t) => {
-        appTokenPromise = null;
-        appTokenCache = { token: t.access_token, expiresAt: t.expires_at };
-        return t.access_token;
-    }).catch((e) => {
-        appTokenPromise = null;
-        throw e;
-    });
+    appTokenPromise = pedirAppToken()
+        .then((t) => {
+            appTokenPromise = null;
+            appTokenCache = { token: t.access_token, expiresAt: t.expires_at };
+            return t.access_token;
+        })
+        .catch((e) => {
+            appTokenPromise = null;
+            throw e;
+        });
     return appTokenPromise;
 }
 
@@ -3029,30 +3504,33 @@ function getBroadcasterIdViaOpd(canal) {
     return getAppToken().then((token) => {
         return new Promise((resolve, reject) => {
             const clientId = process.env.OPD_CLIENT_ID;
-            const req = https.request({
-                hostname: 'api.twitch.tv',
-                port: 443,
-                path: '/helix/users?login=' + encodeURIComponent(canal),
-                method: 'GET',
-                headers: { 'Client-Id': clientId, 'Authorization': 'Bearer ' + token }
-            }, (res) => {
-                let data = '';
-                res.on('data', c => data += c);
-                res.on('end', () => {
-                    if (res.statusCode !== 200) {
-                        return reject(new Error('users HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
-                    }
-                    try {
-                        const parsed = JSON.parse(data);
-                        if (!parsed.data || !parsed.data[0]) return reject(new Error('canal no encontrado: ' + canal));
-                        const id = parsed.data[0].id;
-                        broadcasterIdsCache[canal] = { id, timestamp: Date.now() };
-                        resolve(id);
-                    } catch (e) {
-                        reject(new Error('users JSON inválido: ' + e.message));
-                    }
-                });
-            });
+            const req = https.request(
+                {
+                    hostname: 'api.twitch.tv',
+                    port: 443,
+                    path: '/helix/users?login=' + encodeURIComponent(canal),
+                    method: 'GET',
+                    headers: { 'Client-Id': clientId, Authorization: 'Bearer ' + token },
+                },
+                (res) => {
+                    let data = '';
+                    res.on('data', (c) => (data += c));
+                    res.on('end', () => {
+                        if (res.statusCode !== 200) {
+                            return reject(new Error('users HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
+                        }
+                        try {
+                            const parsed = JSON.parse(data);
+                            if (!parsed.data || !parsed.data[0]) return reject(new Error('canal no encontrado: ' + canal));
+                            const id = parsed.data[0].id;
+                            broadcasterIdsCache[canal] = { id, timestamp: Date.now() };
+                            resolve(id);
+                        } catch (e) {
+                            reject(new Error('users JSON inválido: ' + e.message));
+                        }
+                    });
+                }
+            );
             req.on('error', reject);
             req.end();
         });
@@ -3069,30 +3547,33 @@ function sayViaHelix(canal, mensaje) {
         const payload = JSON.stringify({
             broadcaster_id: broadcasterId,
             sender_id: senderId,
-            message: mensaje
+            message: mensaje,
         });
         return new Promise((resolve, reject) => {
-            const req = https.request({
-                hostname: 'api.twitch.tv',
-                port: 443,
-                path: '/helix/chat/messages',
-                method: 'POST',
-                headers: {
-                    'Client-Id': clientId,
-                    'Authorization': 'Bearer ' + token,
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(payload)
+            const req = https.request(
+                {
+                    hostname: 'api.twitch.tv',
+                    port: 443,
+                    path: '/helix/chat/messages',
+                    method: 'POST',
+                    headers: {
+                        'Client-Id': clientId,
+                        Authorization: 'Bearer ' + token,
+                        'Content-Type': 'application/json',
+                        'Content-Length': Buffer.byteLength(payload),
+                    },
+                },
+                (res) => {
+                    let data = '';
+                    res.on('data', (c) => (data += c));
+                    res.on('end', () => {
+                        if (res.statusCode !== 200) {
+                            return reject(new Error('chat/messages HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
+                        }
+                        resolve(true);
+                    });
                 }
-            }, (res) => {
-                let data = '';
-                res.on('data', c => data += c);
-                res.on('end', () => {
-                    if (res.statusCode !== 200) {
-                        return reject(new Error('chat/messages HTTP ' + res.statusCode + ': ' + data.substring(0, 200)));
-                    }
-                    resolve(true);
-                });
-            });
+            );
             req.on('error', reject);
             req.write(payload);
             req.end();
@@ -3120,7 +3601,12 @@ async function procesarBasicoChat(username, twitchUserId, channel, displayName) 
         client.say(channel, '@' + displayName + ' 📩 Te mandé el mensaje por susurro.');
     } else {
         if (!antes) await updateUsuario(username, { ha_susurrado: false });
-        client.say(channel, '@' + displayName + ' ❌ No puedo mandarte susurros (configuración de Twitch). 💡 Usá el chat de op_d_bot como si fuera susurro: los comandos funcionan igual ahí.');
+        client.say(
+            channel,
+            '@' +
+                displayName +
+                ' ❌ No puedo mandarte susurros (configuración de Twitch). 💡 Usá el chat de op_d_bot como si fuera susurro: los comandos funcionan igual ahí.'
+        );
     }
 }
 // ============================================
@@ -3134,18 +3620,39 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
     try {
         const user = await getUsuario(username);
         if (!user) return;
-        const tieneYami = (user.fruta === 'Yami Yami no Mi' || user.fruta_2 === 'Yami Yami no Mi');
+        const tieneYami = user.fruta === 'Yami Yami no Mi' || user.fruta_2 === 'Yami Yami no Mi';
         const yaTieneDos = user.fruta && user.fruta_2;
         if (yaTieneDos) {
-            await responder('@' + displayName + ' 😤 PARAAAAA LOCO, ¿cuántas frutas querés? Ya tenés 2, dejá alguna para los demás piratas.');
+            await responder(
+                '@' + displayName + ' 😤 PARAAAAA LOCO, ¿cuántas frutas querés? Ya tenés 2, dejá alguna para los demás piratas.'
+            );
             return;
         }
         if (user.fruta && !tieneYami) {
             // Mostrar info de la fruta equipada
-            const { data: fEq } = await supabase.from('frutas').select('descripcion, emoji, ataque, defensa, utilidad').eq('nombre', user.fruta).single();
+            const { data: fEq } = await supabase
+                .from('frutas')
+                .select('descripcion, emoji, ataque, defensa, utilidad')
+                .eq('nombre', user.fruta)
+                .single();
             if (fEq) {
                 const desc = (fEq.descripcion || '').replace(/\n/g, ' ').trim();
-                await responder('@' + displayName + ' Ya tenés la ' + user.fruta + ' ' + (fEq.emoji || '') + '. ' + desc + ' ⚔️ ' + displayStat(fEq.ataque || 0) + ' | 🛡️ ' + displayStat(fEq.defensa || 0) + ' | 🧠 ' + displayStat(fEq.utilidad || 0));
+                await responder(
+                    '@' +
+                        displayName +
+                        ' Ya tenés la ' +
+                        user.fruta +
+                        ' ' +
+                        (fEq.emoji || '') +
+                        '. ' +
+                        desc +
+                        ' ⚔️ ' +
+                        displayStat(fEq.ataque || 0) +
+                        ' | 🛡️ ' +
+                        displayStat(fEq.defensa || 0) +
+                        ' | 🧠 ' +
+                        displayStat(fEq.utilidad || 0)
+                );
             } else {
                 await responder('@' + displayName + ' Ya tenés fruta.');
             }
@@ -3153,12 +3660,34 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
         }
         if (user.fruta_pendiente && !user.fruta_pendiente.startsWith('meme:')) {
             // Mostrar info de la fruta pendiente
-            const { data: fPend } = await supabase.from('frutas').select('descripcion, emoji, ataque, defensa, utilidad').eq('nombre', user.fruta_pendiente).single();
+            const { data: fPend } = await supabase
+                .from('frutas')
+                .select('descripcion, emoji, ataque, defensa, utilidad')
+                .eq('nombre', user.fruta_pendiente)
+                .single();
             if (fPend) {
                 const desc = (fPend.descripcion || '').replace(/\n/g, ' ').trim();
-                await responder('[Pendiente] @' + displayName + ' Tenés pendiente la ' + user.fruta_pendiente + ' ' + (fPend.emoji || '') + '. ' + desc + ' ⚔️ ' + displayStat(fPend.ataque || 0) + ' | 🛡️ ' + displayStat(fPend.defensa || 0) + ' | 🧠 ' + displayStat(fPend.utilidad || 0) + ' — !comer o !rechazar');
+                await responder(
+                    '[Pendiente] @' +
+                        displayName +
+                        ' Tenés pendiente la ' +
+                        user.fruta_pendiente +
+                        ' ' +
+                        (fPend.emoji || '') +
+                        '. ' +
+                        desc +
+                        ' ⚔️ ' +
+                        displayStat(fPend.ataque || 0) +
+                        ' | 🛡️ ' +
+                        displayStat(fPend.defensa || 0) +
+                        ' | 🧠 ' +
+                        displayStat(fPend.utilidad || 0) +
+                        ' — !comer o !rechazar'
+                );
             } else {
-                await responder('[Pendiente] @' + displayName + ' Tenés una fruta pendiente. Usá !comer, !rechazar o !frutapendiente para verla.');
+                await responder(
+                    '[Pendiente] @' + displayName + ' Tenés una fruta pendiente. Usá !comer, !rechazar o !frutapendiente para verla.'
+                );
             }
             return;
         }
@@ -3171,14 +3700,36 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
             if (frutaEv) {
                 const filtroEv = canalDb ? canalDb.episodio_filtro : null;
                 if (!pasaFiltroEpisodio(frutaEv, filtroEv)) {
-                    await responder('[Pendiente] @' + displayName + ' Tenés un evento de fruta pendiente, pero todavía no se vio en este canal. Podés continuar en el chat de op_d_bot.');
+                    await responder(
+                        '[Pendiente] @' +
+                            displayName +
+                            ' Tenés un evento de fruta pendiente, pero todavía no se vio en este canal. Podés continuar en el chat de op_d_bot.'
+                    );
                     return;
                 }
                 if (user.evento_fruta_fase === 'avistamiento') {
                     await responder('[Pendiente] @' + displayName + ' ' + frutaEv.fase1 + ' — ✅ !si o ❌ !no');
                 } else {
                     const calaverasEv = await getCalaverasEventoFruta(user, frutaEv);
-                    await responder('[Pendiente] @' + displayName + ' ' + calaverasEv + ' ' + frutaEv.fase2 + ' 🍎 ' + frutaEv.nombre + ' ' + (frutaEv.emoji || '') + ' ⚔️ ' + displayStat(frutaEv.ataque || 0) + ' | 🛡️ ' + displayStat(frutaEv.defensa || 0) + ' | 🧠 ' + displayStat(frutaEv.utilidad || 0) + ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir');
+                    await responder(
+                        '[Pendiente] @' +
+                            displayName +
+                            ' ' +
+                            calaverasEv +
+                            ' ' +
+                            frutaEv.fase2 +
+                            ' 🍎 ' +
+                            frutaEv.nombre +
+                            ' ' +
+                            (frutaEv.emoji || '') +
+                            ' ⚔️ ' +
+                            displayStat(frutaEv.ataque || 0) +
+                            ' | 🛡️ ' +
+                            displayStat(frutaEv.defensa || 0) +
+                            ' | 🧠 ' +
+                            displayStat(frutaEv.utilidad || 0) +
+                            ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir'
+                    );
                 }
             } else {
                 await responder('[Pendiente] @' + displayName + ' Tenés un evento de fruta pendiente.');
@@ -3188,7 +3739,11 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
         // Yami Yami: descubrimiento épico (solo primera vez)
         if (tieneYami && !user.fruta_2 && !user.yami_aviso_mostrado) {
             await updateUsuario(username, { yami_aviso_mostrado: true });
-            await responder('@' + displayName + ' 🌑⚡ ¡ANOMALÍA! La Yami Yami no Mi pulsa con fuerza. Las tinieblas se retuercen dentro tuyo... y una puerta se abre. ¡Podés contener una SEGUNDA fruta del diablo! Los mares temblarán con tu nombre.');
+            await responder(
+                '@' +
+                    displayName +
+                    ' 🌑⚡ ¡ANOMALÍA! La Yami Yami no Mi pulsa con fuerza. Las tinieblas se retuercen dentro tuyo... y una puerta se abre. ¡Podés contener una SEGUNDA fruta del diablo! Los mares temblarán con tu nombre.'
+            );
         }
         // ¿Tiene premio consuelo pendiente? Si sí, esta tirada es extra: no cuenta para el límite diario ni consume cooldown.
         const tienePremioConsuelo = !!user.fruta_perdida_pcf;
@@ -3211,7 +3766,7 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
             if (tiempoRestante > 0) {
                 const min = Math.floor(tiempoRestante / 60000);
                 const seg = Math.floor((tiempoRestante % 60000) / 1000);
-                const tiempoTxt = min > 0 ? (min + 'm ' + seg + 's') : (seg + 's');
+                const tiempoTxt = min > 0 ? min + 'm ' + seg + 's' : seg + 's';
                 await responder('@' + displayName + ' Esperá ' + tiempoTxt + '.');
                 return;
             }
@@ -3221,13 +3776,15 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
         // Traer solo frutas con disponible = true (excluye las que ya comió alguien)
         const { data: frutasDisponibles, error: errFrutas } = await supabase.from('frutas').select('*').eq('disponible', true);
         if (errFrutas || !frutasDisponibles || !frutasDisponibles.length) {
-            await responder('@' + displayName + ' No hay frutas disponibles.'); return;
+            await responder('@' + displayName + ' No hay frutas disponibles.');
+            return;
         }
         // Filtrar por episodio del canal
         const filtroEp = canalDb ? canalDb.episodio_filtro : null;
-        const frutasFiltradas = frutasDisponibles.filter(f => pasaFiltroEpisodio(f, filtroEp));
+        const frutasFiltradas = frutasDisponibles.filter((f) => pasaFiltroEpisodio(f, filtroEp));
         if (frutasFiltradas.length === 0) {
-            await responder('@' + displayName + ' No hay frutas disponibles para este canal.'); return;
+            await responder('@' + displayName + ' No hay frutas disponibles para este canal.');
+            return;
         }
         let selectedFruit = null;
         if (tienePremioConsuelo) {
@@ -3255,7 +3812,7 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
             const probExito = puertasDisponibles / TOTAL_PUERTAS_JUEGO;
             if (Math.random() >= probExito) {
                 // 40% de las veces que fallás, en vez de nada, sale un meme
-                if (Math.random() < 0.40) {
+                if (Math.random() < 0.4) {
                     const meme = MEMES_FRUTAS[Math.floor(Math.random() * MEMES_FRUTAS.length)];
                     await updateUsuario(username, { fruta_pendiente: 'meme:' + meme.nombre });
                     console.log('🍊 Meme encontrado: ' + username + ' → ' + meme.nombre);
@@ -3267,17 +3824,23 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
             }
             let rp = Math.random() * puertasDisponibles;
             for (let i = 0; i < frutasFiltradas.length; i++) {
-                rp -= (Number(frutasFiltradas[i].puertas) || 0);
-                if (rp <= 0) { selectedFruit = frutasFiltradas[i]; break; }
+                rp -= Number(frutasFiltradas[i].puertas) || 0;
+                if (rp <= 0) {
+                    selectedFruit = frutasFiltradas[i];
+                    break;
+                }
             }
             if (!selectedFruit) selectedFruit = frutasFiltradas[frutasFiltradas.length - 1];
         }
         if (selectedFruit.evento) {
             await updateUsuario(username, {
-                evento_fruta_tipo: 'fruta', evento_fruta_fase: 'avistamiento',
-                evento_fruta_nombre: selectedFruit.nombre, evento_fruta_nivel: selectedFruit.nivel || 1,
-                evento_fruta_estado: 'pendiente', evento_fruta_comandos: 'si_no',
-                evento_fruta_comida_por_otro: false
+                evento_fruta_tipo: 'fruta',
+                evento_fruta_fase: 'avistamiento',
+                evento_fruta_nombre: selectedFruit.nombre,
+                evento_fruta_nivel: selectedFruit.nivel || 1,
+                evento_fruta_estado: 'pendiente',
+                evento_fruta_comandos: 'si_no',
+                evento_fruta_comida_por_otro: false,
             });
             console.log('🍎 Fruta encontrada: ' + username + ' → ' + selectedFruit.nombre + ' (evento)');
             await responder('@' + displayName + ' ' + selectedFruit.fase1 + ' — ✅ !si o ❌ !no');
@@ -3285,7 +3848,23 @@ async function procesarFruta(username, displayName, fromUserId, esSusurro, chatC
             await updateUsuario(username, { fruta_pendiente: selectedFruit.nombre });
             console.log('🍎 Fruta encontrada: ' + username + ' → ' + selectedFruit.nombre + ' (sin evento)');
             const descSinEvento = (selectedFruit.descripcion || '').replace(/\n/g, ' ').trim();
-            await responder('@' + displayName + ' ¡Encontraste la ' + selectedFruit.nombre + ' ' + (selectedFruit.emoji || '') + '! ' + descSinEvento + ' ⚔️ ' + displayStat(selectedFruit.ataque || 0) + ' | 🛡️ ' + displayStat(selectedFruit.defensa || 0) + ' | 🧠 ' + displayStat(selectedFruit.utilidad || 0) + ' — !comer o !rechazar');
+            await responder(
+                '@' +
+                    displayName +
+                    ' ¡Encontraste la ' +
+                    selectedFruit.nombre +
+                    ' ' +
+                    (selectedFruit.emoji || '') +
+                    '! ' +
+                    descSinEvento +
+                    ' ⚔️ ' +
+                    displayStat(selectedFruit.ataque || 0) +
+                    ' | 🛡️ ' +
+                    displayStat(selectedFruit.defensa || 0) +
+                    ' | 🧠 ' +
+                    displayStat(selectedFruit.utilidad || 0) +
+                    ' — !comer o !rechazar'
+            );
         }
     } catch (err) {
         console.error('❌ !fruta:', err);
@@ -3304,7 +3883,7 @@ async function procesarComer(username, displayName, fromUserId, esSusurro, chatC
     const user = await getUsuario(username);
     if (user && user.fruta_pendiente && user.fruta_pendiente.startsWith('meme:')) {
         const nombreMeme = user.fruta_pendiente.slice(5);
-        const meme = MEMES_FRUTAS.find(m => m.nombre === nombreMeme);
+        const meme = MEMES_FRUTAS.find((m) => m.nombre === nombreMeme);
         await updateUsuario(username, { fruta_pendiente: null });
         if (meme) {
             await responder('@' + displayName + ' ' + meme.comer);
@@ -3315,7 +3894,11 @@ async function procesarComer(username, displayName, fromUserId, esSusurro, chatC
     }
     if (user && user.fruta_pendiente) {
         const frutaConsumida = user.fruta_pendiente;
-        const { data: frutaData } = await supabase.from('frutas').select('descripcion, emoji, poder_fruta').eq('nombre', frutaConsumida).single();
+        const { data: frutaData } = await supabase
+            .from('frutas')
+            .select('descripcion, emoji, poder_fruta')
+            .eq('nombre', frutaConsumida)
+            .single();
         const updateData = user.fruta
             ? { fruta_2: frutaConsumida, fruta_pendiente: null }
             : { fruta: frutaConsumida, fruta_pendiente: null };
@@ -3324,8 +3907,9 @@ async function procesarComer(username, displayName, fromUserId, esSusurro, chatC
         console.log('🍎 Fruta consumida: ' + username + ' → ' + frutaConsumida + (user.fruta ? ' (2da)' : ''));
         await responder('@' + displayName + ' Consumiste la ' + frutaConsumida + ' ' + ((frutaData && frutaData.emoji) || '') + '.');
         // Marcar a otros usuarios que tenían la misma fruta pendiente
-        const pcfFruta = (frutaData && frutaData.poder_fruta) ? Math.round(frutaData.poder_fruta) : 0;
-        const { data: otrosPendientes } = await supabase.from('usuarios')
+        const pcfFruta = frutaData && frutaData.poder_fruta ? Math.round(frutaData.poder_fruta) : 0;
+        const { data: otrosPendientes } = await supabase
+            .from('usuarios')
             .select('username, twitch_user_id')
             .eq('fruta_pendiente', frutaConsumida)
             .neq('username', username);
@@ -3334,9 +3918,13 @@ async function procesarComer(username, displayName, fromUserId, esSusurro, chatC
                 await updateUsuario(otro.username, {
                     fruta_pendiente: null,
                     fruta_perdida_por: username,
-                    fruta_perdida_pcf: pcfFruta
+                    fruta_perdida_pcf: pcfFruta,
                 });
-                await notificar(otro.username, otro.twitch_user_id, '¿Y tu fruta? ¿Habría jurado que había una fruta aquí... Nooo, pestañaste, y @' + username + ' te la primereó');
+                await notificar(
+                    otro.username,
+                    otro.twitch_user_id,
+                    '¿Y tu fruta? ¿Habría jurado que había una fruta aquí... Nooo, pestañaste, y @' + username + ' te la primereó'
+                );
             }
         }
     } else {
@@ -3352,7 +3940,7 @@ async function procesarRechazar(username, displayName, fromUserId, esSusurro, ch
     const user = await getUsuario(username);
     if (user && user.fruta_pendiente && user.fruta_pendiente.startsWith('meme:')) {
         const nombreMeme = user.fruta_pendiente.slice(5);
-        const meme = MEMES_FRUTAS.find(m => m.nombre === nombreMeme);
+        const meme = MEMES_FRUTAS.find((m) => m.nombre === nombreMeme);
         await updateUsuario(username, { fruta_pendiente: null });
         if (meme) {
             await responder('@' + displayName + ' ' + meme.rechazar);
@@ -3378,26 +3966,54 @@ async function procesarSi(username, displayName, fromUserId, esSusurro, chatChan
     };
     const user = await getUsuario(username);
     if (!user || user.evento_fruta_estado !== 'pendiente' || user.evento_fruta_fase !== 'avistamiento') {
-        await responder('@' + displayName + ' No corresponde.'); return;
+        await responder('@' + displayName + ' No corresponde.');
+        return;
     }
     const { data: frutaCheckSi } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
     const filtroSi = canalDb ? canalDb.episodio_filtro : null;
     if (frutaCheckSi && !pasaFiltroEpisodio(frutaCheckSi, filtroSi)) {
-        await responder('@' + displayName + ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.');
+        await responder(
+            '@' +
+                displayName +
+                ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.'
+        );
         return;
     }
     if (user.evento_fruta_comida_por_otro) {
         await updateUsuario(username, {
-            evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-            evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-            evento_fruta_comida_por_otro: false
+            evento_fruta_tipo: null,
+            evento_fruta_fase: null,
+            evento_fruta_nombre: null,
+            evento_fruta_nivel: null,
+            evento_fruta_estado: null,
+            evento_fruta_comandos: null,
+            evento_fruta_comida_por_otro: false,
         });
-        await responder('@' + displayName + ' La fruta ya fue consumida.'); return;
+        await responder('@' + displayName + ' La fruta ya fue consumida.');
+        return;
     }
     await updateUsuario(username, { evento_fruta_fase: 'encuentro', evento_fruta_comandos: 'pelear_huir' });
     const { data: fruta } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
     const calaverasSi = await getCalaverasEventoFruta(user, fruta);
-    await responder('@' + displayName + ' ' + calaverasSi + ' ' + fruta.fase2 + ' 🍎 ' + fruta.nombre + ' ' + (fruta.emoji || '') + ' ⚔️ ' + displayStat(fruta.ataque || 0) + ' | 🛡️ ' + displayStat(fruta.defensa || 0) + ' | 🧠 ' + displayStat(fruta.utilidad || 0) + ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir');
+    await responder(
+        '@' +
+            displayName +
+            ' ' +
+            calaverasSi +
+            ' ' +
+            fruta.fase2 +
+            ' 🍎 ' +
+            fruta.nombre +
+            ' ' +
+            (fruta.emoji || '') +
+            ' ⚔️ ' +
+            displayStat(fruta.ataque || 0) +
+            ' | 🛡️ ' +
+            displayStat(fruta.defensa || 0) +
+            ' | 🧠 ' +
+            displayStat(fruta.utilidad || 0) +
+            ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir'
+    );
 }
 
 async function procesarNo(username, displayName, fromUserId, esSusurro, chatChannel, canalDb) {
@@ -3407,18 +4023,27 @@ async function procesarNo(username, displayName, fromUserId, esSusurro, chatChan
     };
     const user = await getUsuario(username);
     if (!user || user.evento_fruta_estado !== 'pendiente' || user.evento_fruta_fase !== 'avistamiento') {
-        await responder('@' + displayName + ' No corresponde.'); return;
+        await responder('@' + displayName + ' No corresponde.');
+        return;
     }
     const { data: frutaFiltroNo } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
     const filtroNo = canalDb ? canalDb.episodio_filtro : null;
     if (frutaFiltroNo && !pasaFiltroEpisodio(frutaFiltroNo, filtroNo)) {
-        await responder('@' + displayName + ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.');
+        await responder(
+            '@' +
+                displayName +
+                ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.'
+        );
         return;
     }
     await updateUsuario(username, {
-        evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-        evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-        evento_fruta_comida_por_otro: false
+        evento_fruta_tipo: null,
+        evento_fruta_fase: null,
+        evento_fruta_nombre: null,
+        evento_fruta_nivel: null,
+        evento_fruta_estado: null,
+        evento_fruta_comandos: null,
+        evento_fruta_comida_por_otro: false,
     });
     await responder('@' + displayName + ' Te retirás.');
 }
@@ -3430,37 +4055,56 @@ async function procesarPelear(username, displayName, fromUserId, esSusurro, chat
     };
     const user = await getUsuario(username);
     if (!user || user.evento_fruta_estado !== 'pendiente' || user.evento_fruta_fase !== 'encuentro') {
-        await responder('@' + displayName + ' No corresponde.'); return;
+        await responder('@' + displayName + ' No corresponde.');
+        return;
     }
     const { data: frutaFiltroPl } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
     const filtroPl = canalDb ? canalDb.episodio_filtro : null;
     if (frutaFiltroPl && !pasaFiltroEpisodio(frutaFiltroPl, filtroPl)) {
-        await responder('@' + displayName + ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.');
+        await responder(
+            '@' +
+                displayName +
+                ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.'
+        );
         return;
     }
     if (user.evento_fruta_comida_por_otro) {
         await updateUsuario(username, {
-            evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-            evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-            evento_fruta_comida_por_otro: false
+            evento_fruta_tipo: null,
+            evento_fruta_fase: null,
+            evento_fruta_nombre: null,
+            evento_fruta_nivel: null,
+            evento_fruta_estado: null,
+            evento_fruta_comandos: null,
+            evento_fruta_comida_por_otro: false,
         });
-        await responder('@' + displayName + ' La fruta ya fue consumida.'); return;
+        await responder('@' + displayName + ' La fruta ya fue consumida.');
+        return;
     }
-    const { data: frutaData } = await supabase.from('frutas').select('poder_fruta, sombra, emoji').eq('nombre', user.evento_fruta_nombre).single();
-    const poderFrutaUsuario = (frutaData && frutaData.poder_fruta) ? frutaData.poder_fruta : 0;
-    const nombreSombra = (frutaData && frutaData.sombra) ? frutaData.sombra : null;
+    const { data: frutaData } = await supabase
+        .from('frutas')
+        .select('poder_fruta, sombra, emoji')
+        .eq('nombre', user.evento_fruta_nombre)
+        .single();
+    const poderFrutaUsuario = frutaData && frutaData.poder_fruta ? frutaData.poder_fruta : 0;
+    const nombreSombra = frutaData && frutaData.sombra ? frutaData.sombra : null;
     const emojiFruta = (frutaData && frutaData.emoji) || '';
     const supArm = await esSupremoArmadura(username);
     const supObs = await esSupremoObservacion(username);
     const supConq = await esSupremoConquistador(username);
-    const poderUsuario = poderFrutaUsuario
-        + calcularAporteArmadura(user.armadura || 0, supArm)
-        + calcularAporteObservacion(user.observacion || 0, supObs)
-        + calcularAporteConquistador(user.conquistador || 0, supConq);
+    const poderUsuario =
+        poderFrutaUsuario +
+        calcularAporteArmadura(user.armadura || 0, supArm) +
+        calcularAporteObservacion(user.observacion || 0, supObs) +
+        calcularAporteConquistador(user.conquistador || 0, supConq);
     let poderEnemigoBase = 80;
     let npcSombra = null;
     if (nombreSombra) {
-        const { data: npc } = await supabase.from('npcs').select('pcf_final, pcf_calculado, recompensa_conquistador, recompensa_berries').eq('nombre', nombreSombra).maybeSingle();
+        const { data: npc } = await supabase
+            .from('npcs')
+            .select('pcf_final, pcf_calculado, recompensa_conquistador, recompensa_berries')
+            .eq('nombre', nombreSombra)
+            .maybeSingle();
         npcSombra = npc;
         poderEnemigoBase = (npc && (npc.pcf_final || npc.pcf_calculado)) || 80;
     } else poderEnemigoBase = 20 + (user.evento_fruta_nivel || 4) * 15;
@@ -3477,52 +4121,88 @@ async function procesarPelear(username, displayName, fromUserId, esSusurro, chat
     const nivel = user.evento_fruta_nivel || 4;
     const mensaje = obtenerMensajeCombate(victoria, porcentaje);
     const hakiUFrut = await formatearHakiLog(user);
-    const rivalLogFruta = nombreSombra ? (nombreSombra + ' (sombra)') : ('sombra nivel ' + nivel);
-    console.log('[FRUTA] ' + username + ' vs ' + rivalLogFruta + ' | PCF ' + poderUsuario + ' vs ' + poderEnemigoBase + ' | Prob ' + (probVictoria * 100).toFixed(1) + '% | Haki U: ' + hakiUFrut + ' | ' + (victoria ? 'VICTORIA' : 'DERROTA'));
+    const rivalLogFruta = nombreSombra ? nombreSombra + ' (sombra)' : 'sombra nivel ' + nivel;
+    console.log(
+        '[FRUTA] ' +
+            username +
+            ' vs ' +
+            rivalLogFruta +
+            ' | PCF ' +
+            poderUsuario +
+            ' vs ' +
+            poderEnemigoBase +
+            ' | Prob ' +
+            (probVictoria * 100).toFixed(1) +
+            '% | Haki U: ' +
+            hakiUFrut +
+            ' | ' +
+            (victoria ? 'VICTORIA' : 'DERROTA')
+    );
     if (victoria) {
         const recConq = nivel * 5;
         const recBerries = redondearBonito(nivel * 1000000);
-        const { data: usuariosConFrutaLista } = await supabase.from('usuarios').select('username')
-            .or('fruta.eq."' + user.evento_fruta_nombre + '",fruta_2.eq."' + user.evento_fruta_nombre + '"').limit(1);
-        const usuarioConFruta = (usuariosConFrutaLista && usuariosConFrutaLista.length > 0) ? usuariosConFrutaLista[0] : null;
+        const { data: usuariosConFrutaLista } = await supabase
+            .from('usuarios')
+            .select('username')
+            .or('fruta.eq."' + user.evento_fruta_nombre + '",fruta_2.eq."' + user.evento_fruta_nombre + '"')
+            .limit(1);
+        const usuarioConFruta = usuariosConFrutaLista && usuariosConFrutaLista.length > 0 ? usuariosConFrutaLista[0] : null;
         if (usuarioConFruta) {
             await updateUsuario(username, {
                 conquistador: (user.conquistador || 0) + recConq,
                 recompensa_delta: (user.recompensa_delta || 0) + recBerries,
-                evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-                evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-                evento_fruta_comida_por_otro: false
+                evento_fruta_tipo: null,
+                evento_fruta_fase: null,
+                evento_fruta_nombre: null,
+                evento_fruta_nivel: null,
+                evento_fruta_estado: null,
+                evento_fruta_comandos: null,
+                evento_fruta_comida_por_otro: false,
             });
-            await responder('@' + displayName + ' ' + mensaje + ' Pero ya fue consumida.'); return;
+            await responder('@' + displayName + ' ' + mensaje + ' Pero ya fue consumida.');
+            return;
         }
-        const updateFrutaData = user.fruta
-            ? { fruta_2: user.evento_fruta_nombre }
-            : { fruta: user.evento_fruta_nombre };
+        const updateFrutaData = user.fruta ? { fruta_2: user.evento_fruta_nombre } : { fruta: user.evento_fruta_nombre };
         chequearHakiCambio('conquistador', user.conquistador, (user.conquistador || 0) + recConq);
         await updateUsuario(username, {
             conquistador: (user.conquistador || 0) + recConq,
             recompensa_delta: (user.recompensa_delta || 0) + recBerries,
             ...updateFrutaData,
-            evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-            evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-            evento_fruta_comida_por_otro: false
+            evento_fruta_tipo: null,
+            evento_fruta_fase: null,
+            evento_fruta_nombre: null,
+            evento_fruta_nivel: null,
+            evento_fruta_estado: null,
+            evento_fruta_comandos: null,
+            evento_fruta_comida_por_otro: false,
         });
         await supabase.from('frutas').update({ disponible: false }).eq('nombre', user.evento_fruta_nombre);
         await responder('@' + displayName + ' ' + mensaje + ' 🍎 ¡Obtuviste la ' + user.evento_fruta_nombre + ' ' + emojiFruta + '!');
-        const { data: afectados } = await supabase.from('usuarios').select('username, twitch_user_id')
+        const { data: afectados } = await supabase
+            .from('usuarios')
+            .select('username, twitch_user_id')
             .eq('evento_fruta_nombre', user.evento_fruta_nombre)
-            .eq('evento_fruta_estado', 'pendiente').neq('username', username);
+            .eq('evento_fruta_estado', 'pendiente')
+            .neq('username', username);
         if (afectados && afectados.length > 0) {
             const pcfFruta = Math.round(poderFrutaUsuario);
             for (const a of afectados) {
                 await updateUsuario(a.username, {
-                    evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-                    evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
+                    evento_fruta_tipo: null,
+                    evento_fruta_fase: null,
+                    evento_fruta_nombre: null,
+                    evento_fruta_nivel: null,
+                    evento_fruta_estado: null,
+                    evento_fruta_comandos: null,
                     evento_fruta_comida_por_otro: false,
                     fruta_perdida_por: username,
-                    fruta_perdida_pcf: pcfFruta
+                    fruta_perdida_pcf: pcfFruta,
                 });
-                await notificar(a.username, a.twitch_user_id, '¿Y tu fruta? ¿Habría jurado que había una fruta aquí... Nooo, pestañaste, y @' + username + ' te la primereó');
+                await notificar(
+                    a.username,
+                    a.twitch_user_id,
+                    '¿Y tu fruta? ¿Habría jurado que había una fruta aquí... Nooo, pestañaste, y @' + username + ' te la primereó'
+                );
                 console.log('🍎 Fruta perdida: ' + a.username + ' perdió evento de ' + user.evento_fruta_nombre);
             }
         }
@@ -3534,7 +4214,9 @@ async function procesarPelear(username, displayName, fromUserId, esSusurro, chat
             const prob = calcularProbabilidadVictoria(poderUsuario, pcfNpc);
             const castExplorar = calcularRecompensasExplorar(
                 { recompensa_conquistador: npcSombra.recompensa_conquistador, recompensa_berries: npcSombra.recompensa_berries },
-                prob, false, 'medio'
+                prob,
+                false,
+                'medio'
             );
             castigoConq = Math.max(Math.round(castExplorar.conq * 0.35), 1);
             castigoBerries = Math.max(redondearBonito(castExplorar.berries * 0.35), 100000);
@@ -3543,9 +4225,13 @@ async function procesarPelear(username, displayName, fromUserId, esSusurro, chat
         await updateUsuario(username, {
             conquistador: Math.max((user.conquistador || 0) - castigoConq, 0),
             recompensa_delta: (user.recompensa_delta || 0) - castigoBerries,
-            evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-            evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-            evento_fruta_comida_por_otro: false
+            evento_fruta_tipo: null,
+            evento_fruta_fase: null,
+            evento_fruta_nombre: null,
+            evento_fruta_nivel: null,
+            evento_fruta_estado: null,
+            evento_fruta_comandos: null,
+            evento_fruta_comida_por_otro: false,
         });
         await responder('@' + displayName + ' ' + mensaje + ' 💀 -' + castigoConq + ' Conq. -$' + castigoBerries.toLocaleString('es-AR'));
     }
@@ -3558,18 +4244,27 @@ async function procesarHuir(username, displayName, fromUserId, esSusurro, chatCh
     };
     const user = await getUsuario(username);
     if (!user || user.evento_fruta_estado !== 'pendiente' || user.evento_fruta_fase !== 'encuentro') {
-        await responder('@' + displayName + ' No corresponde.'); return;
+        await responder('@' + displayName + ' No corresponde.');
+        return;
     }
     const { data: frutaFiltroHu } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
     const filtroHu = canalDb ? canalDb.episodio_filtro : null;
     if (frutaFiltroHu && !pasaFiltroEpisodio(frutaFiltroHu, filtroHu)) {
-        await responder('@' + displayName + ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.');
+        await responder(
+            '@' +
+                displayName +
+                ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.'
+        );
         return;
     }
     await updateUsuario(username, {
-        evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-        evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-        evento_fruta_comida_por_otro: false
+        evento_fruta_tipo: null,
+        evento_fruta_fase: null,
+        evento_fruta_nombre: null,
+        evento_fruta_nivel: null,
+        evento_fruta_estado: null,
+        evento_fruta_comandos: null,
+        evento_fruta_comida_por_otro: false,
     });
     await responder('@' + displayName + ' Huiste.');
 }
@@ -3587,7 +4282,7 @@ async function procesarFrutapendiente(username, displayName, fromUserId, esSusur
     // 1. Prioridad: Fruta normal pendiente (sin evento)
     if (user.fruta_pendiente) {
         if (user.fruta_pendiente.startsWith('meme:')) {
-            const meme = MEMES_FRUTAS.find(m => m.nombre === user.fruta_pendiente.slice(5));
+            const meme = MEMES_FRUTAS.find((m) => m.nombre === user.fruta_pendiente.slice(5));
             if (meme) {
                 await responder('@' + displayName + ' Tenés pendiente la ' + meme.nombre + ' ' + meme.emoji + ' — !comer o !rechazar');
                 return;
@@ -3595,34 +4290,81 @@ async function procesarFrutapendiente(username, displayName, fromUserId, esSusur
         }
         const { data: fruta } = await supabase.from('frutas').select('*').eq('nombre', user.fruta_pendiente).single();
         if (fruta) {
-            await responder('@' + displayName + ' Tenés pendiente la ' + fruta.nombre + ' ' + (fruta.emoji || '') + '. ' + (fruta.descripcion || '') + ' ⚔️ ' + displayStat(fruta.ataque || 0) + ' | 🛡️ ' + displayStat(fruta.defensa || 0) + ' | 🧠 ' + displayStat(fruta.utilidad || 0) + ' — !comer o !rechazar');
+            await responder(
+                '@' +
+                    displayName +
+                    ' Tenés pendiente la ' +
+                    fruta.nombre +
+                    ' ' +
+                    (fruta.emoji || '') +
+                    '. ' +
+                    (fruta.descripcion || '') +
+                    ' ⚔️ ' +
+                    displayStat(fruta.ataque || 0) +
+                    ' | 🛡️ ' +
+                    displayStat(fruta.defensa || 0) +
+                    ' | 🧠 ' +
+                    displayStat(fruta.utilidad || 0) +
+                    ' — !comer o !rechazar'
+            );
             return;
         }
     }
     // 2. Si no hay normal, buscar evento
     if (user.evento_fruta_estado !== 'pendiente') {
-        await responder('@' + displayName + ' No tenés evento de fruta pendiente.'); return;
+        await responder('@' + displayName + ' No tenés evento de fruta pendiente.');
+        return;
     }
     if (user.evento_fruta_comida_por_otro) {
         await updateUsuario(username, {
-            evento_fruta_tipo: null, evento_fruta_fase: null, evento_fruta_nombre: null,
-            evento_fruta_nivel: null, evento_fruta_estado: null, evento_fruta_comandos: null,
-            evento_fruta_comida_por_otro: false
+            evento_fruta_tipo: null,
+            evento_fruta_fase: null,
+            evento_fruta_nombre: null,
+            evento_fruta_nivel: null,
+            evento_fruta_estado: null,
+            evento_fruta_comandos: null,
+            evento_fruta_comida_por_otro: false,
         });
-        await responder('@' + displayName + ' La fruta ya fue consumida.'); return;
+        await responder('@' + displayName + ' La fruta ya fue consumida.');
+        return;
     }
     const { data: fruta } = await supabase.from('frutas').select('*').eq('nombre', user.evento_fruta_nombre).single();
-    if (!fruta) { await responder('@' + displayName + ' Error.'); return; }
+    if (!fruta) {
+        await responder('@' + displayName + ' Error.');
+        return;
+    }
     const filtroFP = canalDb ? canalDb.episodio_filtro : null;
     if (!pasaFiltroEpisodio(fruta, filtroFP)) {
-        await responder('@' + displayName + ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.');
+        await responder(
+            '@' +
+                displayName +
+                ' 📖 Esta fruta todavía no se vio en este canal. Podés continuar en el chat del canal donde la encontraste, o en el chat de op_d_bot.'
+        );
         return;
     }
     if (user.evento_fruta_fase === 'avistamiento') {
         await responder('@' + displayName + ' ' + fruta.fase1 + ' — ✅ !si o ❌ !no');
     } else {
         const calaverasFP = await getCalaverasEventoFruta(user, fruta);
-        await responder('@' + displayName + ' ' + calaverasFP + ' ' + fruta.fase2 + ' 🍎 ' + fruta.nombre + ' ' + (fruta.emoji || '') + ' ⚔️ ' + displayStat(fruta.ataque || 0) + ' | 🛡️ ' + displayStat(fruta.defensa || 0) + ' | 🧠 ' + displayStat(fruta.utilidad || 0) + ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir');
+        await responder(
+            '@' +
+                displayName +
+                ' ' +
+                calaverasFP +
+                ' ' +
+                fruta.fase2 +
+                ' 🍎 ' +
+                fruta.nombre +
+                ' ' +
+                (fruta.emoji || '') +
+                ' ⚔️ ' +
+                displayStat(fruta.ataque || 0) +
+                ' | 🛡️ ' +
+                displayStat(fruta.defensa || 0) +
+                ' | 🧠 ' +
+                displayStat(fruta.utilidad || 0) +
+                ' ¿Qué harás? — ⚔️ !pelear o 🏃 !huir'
+        );
     }
 }
 
@@ -3651,9 +4393,21 @@ async function handleWhisper(event) {
 
     // Bloqueo por coliseo activo (aplica en susurro para cerrar el agujero de !explorar)
     const COMANDOS_BLOQUEADOS_COLISEO_WHISPER = [
-        '!op', '!fruta', '!comer', '!pelear', '!retar', '!aceptarduelo',
-        '!explorar', '!facil', '!medio', '!dificil', '!continuar', '!retroceder',
-        '!combatir', '!retirarse', '!exploracionpendiente'
+        '!op',
+        '!fruta',
+        '!comer',
+        '!pelear',
+        '!retar',
+        '!aceptarduelo',
+        '!explorar',
+        '!facil',
+        '!medio',
+        '!dificil',
+        '!continuar',
+        '!retroceder',
+        '!combatir',
+        '!retirarse',
+        '!exploracionpendiente',
     ];
     if (COMANDOS_BLOQUEADOS_COLISEO_WHISPER.includes(command)) {
         const userCol = await getUsuario(username);
@@ -3673,13 +4427,19 @@ async function handleWhisper(event) {
         await sendWhisper(fromUserId, '¡Hola ' + fromUserLogin + '! Funciona. 🎉');
         return;
     }
-    if ((command === '!ayuda' || command === '!ayudaop') && !args[1]) { await sendWhisper(fromUserId, AYUDA_MENU); return; }
+    if ((command === '!ayuda' || command === '!ayudaop') && !args[1]) {
+        await sendWhisper(fromUserId, AYUDA_MENU);
+        return;
+    }
     if (command === '!ayudachat') {
         const esStreamer = !!(await getCanal(username));
         await sendWhisper(fromUserId, esStreamer ? AYUDA_CHAT_STREAMER : AYUDA_CHAT);
         return;
     }
-    if (command === '!ayudasusurro') { await sendWhisper(fromUserId, AYUDA_SUSURRO); return; }
+    if (command === '!ayudasusurro') {
+        await sendWhisper(fromUserId, AYUDA_SUSURRO);
+        return;
+    }
 
     if (command === '!pirata') {
         await procesarPirata(username, fromUserLogin, fromUserId, true, null, args);
@@ -3702,7 +4462,10 @@ async function handleWhisper(event) {
     }
 
     if (command === '!actualizacion') {
-        if (!commitInfo) { await sendWhisper(fromUserId, '🔄 Cargando...'); return; }
+        if (!commitInfo) {
+            await sendWhisper(fromUserId, '🔄 Cargando...');
+            return;
+        }
         const fecha = new Date(commitInfo.fecha);
         const fechaStr = fecha.toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
         await sendWhisper(fromUserId, '🔄 ' + fechaStr + ' | ' + commitInfo.mensaje);
@@ -3752,14 +4515,15 @@ async function handleWhisper(event) {
             await sendWhisper(fromUserId, '❌ Error al agregar el canal. Revisá los logs.');
             return;
         }
-        // Unirse al IRC
+        // Unirse al IRC primero, y solo si el join sale bien, recordar el canal en memoria
         try {
             await client.join(nuevoCanal);
+            recordarCanal(nuevoCanal, true);
             console.log('📡 Canal agregado: ' + nuevoCanal + ' (con lurk)');
             await sendWhisper(fromUserId, '✅ Canal "' + nuevoCanal + '" agregado. Lurk activo. El bot se unió al chat.');
         } catch (e) {
             console.error('❌ Error uniendo al IRC:', e);
-            await sendWhisper(fromUserId, '⚠️ Canal agregado a la DB, pero no se pudo unir al IRC (¿el bot tiene permiso?). Revisá los logs.');
+            await sendWhisper(fromUserId, '⚠️ Canal agregado a la DB, pero no se pudo unir al IRC (¿el bot tiene permiso?). Quedó en la DB y se reintentará al próximo deploy.');
         }
         return;
     }
@@ -3775,7 +4539,10 @@ async function handleWhisper(event) {
         if (ventanas === 0) {
             await sendWhisper(fromUserId, '🔧 Predeploy activo. Sin ventanas abiertas. Podés hacer el deploy cuando quieras.');
         } else {
-            await sendWhisper(fromUserId, '🔧 Predeploy activo. ⚠️ Hay ' + ventanas + ' ventana(s) de coliseo abiertas. Esperá a que cierren.');
+            await sendWhisper(
+                fromUserId,
+                '🔧 Predeploy activo. ⚠️ Hay ' + ventanas + ' ventana(s) de coliseo abiertas. Esperá a que cierren.'
+            );
         }
         console.log('🔧 Predeploy activado por ' + username + '. Ventanas abiertas: ' + ventanas);
         return;
@@ -3787,11 +4554,10 @@ async function handleWhisper(event) {
             await sendWhisper(fromUserId, '❌ No tenés permiso para usar este comando.');
             return;
         }
-        const avisarCanales = (command === '!deploy');
+        const avisarCanales = command === '!deploy';
         // Snapshot: guardar quiénes tienen bloque abierto y timestamp
-        const { data: abiertos } = await supabase.from('lurkv2')
-            .select('usuario').not('join_actual', 'is', null);
-        const snapshotList = (abiertos || []).map(a => a.usuario);
+        const { data: abiertos } = await supabase.from('lurkv2').select('usuario').not('join_actual', 'is', null);
+        const snapshotList = (abiertos || []).map((a) => a.usuario);
         await supabase.from('bot_config').upsert({ clave: 'deploy_timestamp', valor: new Date().toISOString() });
         await supabase.from('bot_config').upsert({ clave: 'deploy_snapshot', valor: JSON.stringify(snapshotList) });
         // Activar mantenimiento
@@ -3815,12 +4581,25 @@ async function handleWhisper(event) {
                     const live = await checkLiveHelix(c.canal);
                     if (!live) continue;
                 }
-                try { client.say(c.canal, msg); avisados.push(c.canal); } catch (e) {}
+                try {
+                    client.say(c.canal, msg);
+                    avisados.push(c.canal);
+                } catch (e) {}
             }
         }
-        console.log('🚀 Deploy preparado (' + (avisarCanales ? 'con avisos' : 'SILENCIOSO') + '). Bloques cerrados: ' + cerrados + '. Avisados: ' + avisados.join(', '));
+        console.log(
+            '🚀 Deploy preparado (' +
+                (avisarCanales ? 'con avisos' : 'SILENCIOSO') +
+                '). Bloques cerrados: ' +
+                cerrados +
+                '. Avisados: ' +
+                avisados.join(', ')
+        );
         if (avisarCanales) {
-            await sendWhisper(fromUserId, '✅ Deploy preparado. Bloques: ' + cerrados + '. Avisados: ' + (avisados.join(', ') || 'ninguno'));
+            await sendWhisper(
+                fromUserId,
+                '✅ Deploy preparado. Bloques: ' + cerrados + '. Avisados: ' + (avisados.join(', ') || 'ninguno')
+            );
         } else {
             await sendWhisper(fromUserId, '✅ Deploy preparado (SILENCIOSO). Bloques cerrados: ' + cerrados + '.');
         }
@@ -3833,7 +4612,7 @@ async function handleWhisper(event) {
             await sendWhisper(fromUserId, '❌ No tenés permiso para usar este comando.');
             return;
         }
-        const avisarCanales = (command === '!deploylisto');
+        const avisarCanales = command === '!deploylisto';
         // Leer snapshot
         const { data: snapData } = await supabase.from('bot_config').select('valor').eq('clave', 'deploy_snapshot').maybeSingle();
         const { data: tsData } = await supabase.from('bot_config').select('valor').eq('clave', 'deploy_timestamp').maybeSingle();
@@ -3843,25 +4622,26 @@ async function handleWhisper(event) {
         for (const canal of CANALES_CON_LURK) {
             await escanearChatters(canal);
         }
-        // Para cada uno del snapshot que tiene bloque abierto ahora → sumar minutos del deploy
+        // A los del snapshot que volvieron: devolver el tiempo que no se contó, con tope
         if (snapshot.length > 0 && deployTs) {
-            const minutosDeploy = Math.max(0, Math.floor((Date.now() - new Date(deployTs).getTime()) / 60000));
+            const inicioDeploy = new Date(deployTs).getTime();
             for (const u of snapshot) {
                 const v2 = await getLurkV2(u);
-                if (!v2 || !v2.join_actual || v2.completo) continue;
-                if (minutosDeploy > 0) {
-                    const totalDespues = (v2.minutos_hoy || 0) + minutosDeploy;
-                    const postasNuevasSnapshot = Math.min(3, calcularPostasPorMinutos(totalDespues));
-                    await updateLurkV2(u, {
-                        minutos_hoy: totalDespues,
-                        postas_hoy: postasNuevasSnapshot
-                    });
-                    const userFresh = await getUsuario(u);
-                    if (userFresh) {
-                        await updateUsuario(u, { minutos_lurk: (userFresh.minutos_lurk || 0) + minutosDeploy });
-                    }
-                    console.log('🔧 Snapshot lurk: ' + u + ' +' + minutosDeploy + ' min (deploy)');
+                if (!v2 || !v2.join_actual || !v2.canal_actual) continue;
+                const reg = await inicializarDiaLurkCanal(u, v2.canal_actual);
+                if (!reg || reg.completo_hoy) continue;
+                // Desde que !deploy cerró el bloque hasta que se volvió a abrir
+                const sinContar = Math.floor((new Date(v2.join_actual).getTime() - inicioDeploy) / 60000);
+                const yaContados = reg.minutos_hoy || 0;
+                const extra = Math.min(sinContar, DEPLOY_COMPENSACION_MAX_MIN, 60 - yaContados);
+                if (!(extra > 0)) continue;
+                // Solo se suman minutos: las postas y sus puntos los acredita el proceso normal
+                await updateLurkRegCanal(u, v2.canal_actual, { minutos_hoy: yaContados + extra });
+                const userFresh = await getUsuario(u);
+                if (userFresh) {
+                    await updateUsuario(u, { minutos_lurk: (userFresh.minutos_lurk || 0) + extra });
                 }
+                console.log('🔧 Snapshot lurk: ' + u + ' +' + extra + ' min (deploy)');
             }
         }
         // Limpiar snapshot y desactivar mantenimiento + predeploy
@@ -3879,7 +4659,10 @@ async function handleWhisper(event) {
                     const live = await checkLiveHelix(c.canal);
                     if (!live) continue;
                 }
-                try { client.say(c.canal, msg); avisados.push(c.canal); } catch (e) {}
+                try {
+                    client.say(c.canal, msg);
+                    avisados.push(c.canal);
+                } catch (e) {}
             }
         }
         console.log('🚀 Deploy confirmado (' + (avisarCanales ? 'con avisos' : 'SILENCIOSO') + '). Avisados: ' + avisados.join(', '));
@@ -3955,7 +4738,6 @@ async function handleWhisper(event) {
         return;
     }
 
-
     // !perder (solo dueño, solo por susurro, funciona aunque esté en coliseo)
     if (command === '!perder') {
         if (username !== DUEÑO) {
@@ -3963,17 +4745,19 @@ async function handleWhisper(event) {
             return;
         }
         // Buscar coliseo en el que esté el dueño y marcarlo
-        const { data: coliseos } = await supabase.from('coliseo').select('*').eq('estado', 'ventana');
-        for (const c of (coliseos || [])) {
-            const participantes = c.participantes || [];
-            const idx = participantes.findIndex(p => p.username === username);
-            if (idx >= 0) {
-                const nuevos = [...participantes];
-                nuevos[idx] = { ...nuevos[idx], forzar_derrota: true };
-                await guardarColiseo(c.canal, { participantes: nuevos });
-                break;
+        await conTurnoColiseo(async () => {
+            const { data: coliseos } = await supabase.from('coliseo').select('*').eq('estado', 'ventana');
+            for (const c of coliseos || []) {
+                const participantes = c.participantes || [];
+                const idx = participantes.findIndex((p) => p.username === username);
+                if (idx >= 0) {
+                    const nuevos = [...participantes];
+                    nuevos[idx] = { ...nuevos[idx], forzar_derrota: true };
+                    await guardarColiseo(c.canal, { participantes: nuevos });
+                    break;
+                }
             }
-        }
+        });
         await sendWhisper(fromUserId, 'Listo.');
         return;
     }
@@ -3988,22 +4772,30 @@ async function handleWhisper(event) {
     if (command === '!observacion') {
         if (!cooldownsLurk[username]) cooldownsLurk[username] = {};
         if (cooldownsLurk[username].observacion && Date.now() - cooldownsLurk[username].observacion < 30000) {
-            await sendWhisper(fromUserId, '⏳ Esperá unos segundos.'); return;
+            await sendWhisper(fromUserId, '⏳ Esperá unos segundos.');
+            return;
         }
         cooldownsLurk[username].observacion = Date.now();
-        // Si no tiene bloque abierto, intentar abrir uno en el primer canal live con lurk
+        // Si no tiene bloque abierto, abrirlo solo en un canal en vivo donde esté en el chat
         const v2Obs = await getLurkV2(username);
         if (v2Obs && !v2Obs.join_actual) {
             let canalLive = null;
             for (const canal of CANALES_CON_LURK) {
-                if (await canalEstaActivo(canal)) { canalLive = canal; break; }
+                if (!(await canalEstaActivo(canal))) continue;
+                const chatters = await pedirChatters(canal);
+                if (chatters && chatters.includes(username)) {
+                    canalLive = canal;
+                    break;
+                }
             }
             if (canalLive) {
                 await registrarUsuarioCanal(username, canalLive);
                 const reg = await getLurkRegCanal(username, canalLive);
                 if (reg && !reg.completo_hoy) {
                     await inicializarDiaLurkCanal(username, canalLive);
-                    await updateLurkV2(username, { join_actual: new Date().toISOString(), canal_actual: canalLive });
+                    const ahoraISO = new Date().toISOString();
+                    // ultimo_chequeo permite que el scan cierre el bloque si deja de estar
+                    await updateLurkV2(username, { join_actual: ahoraISO, canal_actual: canalLive, ultimo_chequeo: ahoraISO });
                 }
             }
         }
@@ -4016,28 +4808,39 @@ async function handleWhisper(event) {
         if (cooldownsCanaleson[username] && Date.now() - cooldownsCanaleson[username] < 5 * 60 * 1000) {
             const restante = 5 * 60 * 1000 - (Date.now() - cooldownsCanaleson[username]);
             const min = Math.ceil(restante / 60000);
-            await sendWhisper(fromUserId, 'PARAAAAAA LOCURA... te podría decir ahora pero te sentás tranquilamente y esperás (' + min + ' min)');
+            await sendWhisper(
+                fromUserId,
+                'PARAAAAAA LOCURA... te podría decir ahora pero te sentás tranquilamente y esperás (' + min + ' min)'
+            );
             return;
         }
         cooldownsCanaleson[username] = Date.now();
         const canales = await getCanales();
         const activos = [];
+        let algunError = false;
         for (const c of canales) {
             if (!c.bot_activo) continue;
             const live = await checkLiveHelix(c.canal);
+            if (live === null) { algunError = true; continue; }
             if (live) activos.push(c.canal);
         }
+        let msgCanales;
         if (activos.length === 0) {
-            await sendWhisper(fromUserId, '📡 No hay canales activos en vivo ahora mismo.');
+            msgCanales = '📡 No hay canales activos en vivo ahora mismo.';
         } else {
-            await sendWhisper(fromUserId, '📡 Canales activos: ' + activos.join(', '));
+            msgCanales = '📡 Canales activos: ' + activos.join(', ');
         }
+        if (algunError) msgCanales += ' (⚠️ no pude verificar algunos canales, reintentá en un rato)';
+        await sendWhisper(fromUserId, msgCanales);
         return;
     }
 
     // !personaje X (nombre completo, puede tener espacios)
     if (command === '!personaje') {
-        if (!args[1]) { await sendWhisper(fromUserId, 'Uso: !personaje <nombre>'); return; }
+        if (!args[1]) {
+            await sendWhisper(fromUserId, 'Uso: !personaje <nombre>');
+            return;
+        }
         const nombreCompleto = args.slice(1).join(' ');
         await procesarPersonaje(username, nombreCompleto, fromUserId);
         return;
@@ -4045,7 +4848,10 @@ async function handleWhisper(event) {
 
     if (command === '!infoop' && !args[1]) {
         const user = await getUsuario(username);
-        if (!user) { await sendWhisper(fromUserId, 'Error al obtener datos.'); return; }
+        if (!user) {
+            await sendWhisper(fromUserId, 'Error al obtener datos.');
+            return;
+        }
         const supArm = await esSupremoArmadura(username);
         const supObs = await esSupremoObservacion(username);
         const supConq = await esSupremoConquistador(username);
@@ -4064,8 +4870,8 @@ async function handleWhisper(event) {
         }
 
         const hoyInfo = getFechaHoy();
-        const opUsosHoy = (user.ultimo_op_fecha === hoyInfo) ? (user.op_usos_hoy || 0) : 0;
-        const frutaUsosHoy = (user.ultimo_dia_fruta === hoyInfo) ? (user.fruta_intentos_hoy || 0) : 0;
+        const opUsosHoy = user.ultimo_op_fecha === hoyInfo ? user.op_usos_hoy || 0 : 0;
+        const frutaUsosHoy = user.ultimo_dia_fruta === hoyInfo ? user.fruta_intentos_hoy || 0 : 0;
 
         let estadoFruta = '';
         if (puedeBuscarFruta) {
@@ -4077,7 +4883,7 @@ async function handleWhisper(event) {
                 if (restFruta > 0) {
                     const m = Math.floor(restFruta / 60000);
                     const s = Math.floor((restFruta % 60000) / 1000);
-                    estadoFruta = ' (' + frutaUsosHoy + '/5 ⏳ ' + (m > 0 ? (m + 'm ' + s + 's') : (s + 's')) + ')';
+                    estadoFruta = ' (' + frutaUsosHoy + '/5 ⏳ ' + (m > 0 ? m + 'm ' + s + 's' : s + 's') + ')';
                 } else {
                     estadoFruta = ' (' + frutaUsosHoy + '/5 ⌛✅)';
                 }
@@ -4090,11 +4896,11 @@ async function handleWhisper(event) {
             opTxt = '🎮 !op: ' + opUsosHoy + '/3 🗓️✅';
         } else {
             const ultimoOpTs = user.ultimo_op_timestamp ? new Date(user.ultimo_op_timestamp).getTime() : 0;
-            const restOp = (10 * 60 * 1000) - (Date.now() - ultimoOpTs);
+            const restOp = 10 * 60 * 1000 - (Date.now() - ultimoOpTs);
             if (restOp > 0) {
                 const m = Math.floor(restOp / 60000);
                 const s = Math.floor((restOp % 60000) / 1000);
-                opTxt = '🎮 !op: ' + opUsosHoy + '/3 ⏳ ' + (m > 0 ? (m + 'm ' + s + 's') : (s + 's'));
+                opTxt = '🎮 !op: ' + opUsosHoy + '/3 ⏳ ' + (m > 0 ? m + 'm ' + s + 's' : s + 's');
             } else {
                 opTxt = '🎮 !op: ' + opUsosHoy + '/3 ⌛✅';
             }
@@ -4110,9 +4916,12 @@ async function handleWhisper(event) {
         if (v2Info && v2Info.join_actual && v2Info.canal_actual) {
             canalInfoActivo = v2Info.canal_actual;
         } else {
-            const { data: filas } = await supabase.from('lurkreg_canal')
-                .select('canal, puntos_actuales').eq('usuario', username)
-                .order('puntos_actuales', { ascending: false }).limit(1);
+            const { data: filas } = await supabase
+                .from('lurkreg_canal')
+                .select('canal, puntos_actuales')
+                .eq('usuario', username)
+                .order('puntos_actuales', { ascending: false })
+                .limit(1);
             if (filas && filas.length > 0) canalInfoActivo = filas[0].canal;
         }
         const regInfo = canalInfoActivo ? await getLurkRegCanal(username, canalInfoActivo) : null;
@@ -4147,7 +4956,7 @@ async function handleWhisper(event) {
             '🚩 Postas ' + postasHoy + '/3 (' + Math.min(minLurkHoy, 60) + 'min)',
             estadoExplorar,
             '⚔️ Duelos ' + duelosHoy + '/10',
-            '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS + faccionDisplayS
+            '💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRangoS + faccionDisplayS,
         ];
         const mensaje = partes.join(' | ');
         await sendWhisper(fromUserId, mensaje);
@@ -4157,7 +4966,10 @@ async function handleWhisper(event) {
     if (command === '!infoop' && args[1]) {
         const target = args[1].replace('@', '').toLowerCase();
         const targetUser = await getUsuario(target, false);
-        if (!targetUser) { await sendWhisper(fromUserId, 'No encontré a @' + target + '. Verificá el nombre.'); return; }
+        if (!targetUser) {
+            await sendWhisper(fromUserId, 'No encontré a @' + target + '. Verificá el nombre.');
+            return;
+        }
         const supArm = await esSupremoArmadura(target);
         const supObs = await esSupremoObservacion(target);
         const supConq = await esSupremoConquistador(target);
@@ -4173,7 +4985,23 @@ async function handleWhisper(event) {
         let sufijoRangoT = '';
         if (rangoRecT) sufijoRangoT = ' | ' + getEmojiRango(rangoRecT) + ' ' + getNombreRango(rangoRecT);
         const faccionDisplayT = await getFaccionDisplay(targetUser, rangoRecT);
-        await sendWhisper(fromUserId, '@' + target + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + (targetUser.recompensa_publica || 0).toLocaleString('es-AR') + sufijoRangoT + faccionDisplayT);
+        await sendWhisper(
+            fromUserId,
+            '@' +
+                target +
+                ' | ' +
+                frutaTexto +
+                ' | 🛡️:' +
+                eArm +
+                ' | 👁️:' +
+                eObs +
+                ' | ⚜️:' +
+                eConq +
+                ' | 💰 $' +
+                (targetUser.recompensa_publica || 0).toLocaleString('es-AR') +
+                sufijoRangoT +
+                faccionDisplayT
+        );
         return;
     }
 
@@ -4219,7 +5047,10 @@ async function handleWhisper(event) {
 
     if (command === '!explorar') {
         const user = await getUsuario(username);
-        if (!user) { await sendWhisper(fromUserId, 'Error.'); return; }
+        if (!user) {
+            await sendWhisper(fromUserId, 'Error.');
+            return;
+        }
         if (user.evento_duelo_estado === 'pendiente') {
             const otro = user.evento_duelo_retador === username ? user.evento_duelo_retado : user.evento_duelo_retador;
             await sendWhisper(fromUserId, '⚔️ Tenés un duelo pendiente con @' + otro + '. Resolvelo antes.');
@@ -4234,61 +5065,149 @@ async function handleWhisper(event) {
                 if (o.facil) msg += ' 🟢 !facil ' + formatearProbExplorar(o.facil.prob, esSupObsUser);
                 if (o.medio) msg += ' 🟡 !medio ' + formatearProbExplorar(o.medio.prob, esSupObsUser);
                 if (o.dificil) msg += ' 🔴 !dificil ' + formatearProbExplorar(o.dificil.prob, esSupObsUser);
-                await sendWhisper(fromUserId, msg); return;
+                await sendWhisper(fromUserId, msg);
+                return;
             }
             const { data: npc } = await supabase.from('npcs').select('*').eq('nombre', user.evento_explorar_npc).single();
-            if (!npc) { await sendWhisper(fromUserId, 'Error.'); return; }
+            if (!npc) {
+                await sendWhisper(fromUserId, 'Error.');
+                return;
+            }
             const o = user.evento_explorar_opciones || {};
             const op = o[user.evento_explorar_dificultad];
             if (user.evento_explorar_fase === 'avistamiento') {
                 await sendWhisper(fromUserId, '[Pendiente] 📍 ' + npc.fase1 + ' ➡️ !continuar o ⬅️ !retroceder');
             } else {
-                await sendWhisper(fromUserId, '[Pendiente] 📍 ' + formatearProbExplorar(op.prob, esSupObsUser) + ' ' + npc.fase2 + ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse');
+                await sendWhisper(
+                    fromUserId,
+                    '[Pendiente] 📍 ' +
+                        formatearProbExplorar(op.prob, esSupObsUser) +
+                        ' ' +
+                        npc.fase2 +
+                        ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse'
+                );
             }
             return;
         }
         const cd = await puedeExplorar(user);
-        if (!cd.ok) { await sendWhisper(fromUserId, '⏳ Próxima en ' + formatTiempoRestante(cd.restante)); return; }
+        if (!cd.ok) {
+            await sendWhisper(fromUserId, '⏳ Próxima en ' + formatTiempoRestante(cd.restante));
+            return;
+        }
         const pcfUsuario = await calcularPCFUsuario(user);
         if (pcfUsuario <= 0) {
-            await sendWhisper(fromUserId, '🗺️ El mar es peligroso para alguien sin experiencia. Probá con !op o mirando un stream (podés usar !canaleson para ver si hay alguien activo con el bot)');
+            await sendWhisper(
+                fromUserId,
+                '🗺️ El mar es peligroso para alguien sin experiencia. Probá con !op o mirando un stream (podés usar !canaleson para ver si hay alguien activo con el bot)'
+            );
             return;
         }
         const factorF = getFactorRango(user.conquistador || 0);
         const opciones = await seleccionarNPCs(pcfUsuario, user.conquistador || 0, factorF);
-        if (!opciones) { await sendWhisper(fromUserId, '🗺️ No encontrás rivales a tu altura todavía. Entrená con !op o mirá el stream para ganar stats y volvé a intentar.'); return; }
+        if (!opciones) {
+            await sendWhisper(
+                fromUserId,
+                '🗺️ No encontrás rivales a tu altura todavía. Entrená con !op o mirá el stream para ganar stats y volvé a intentar.'
+            );
+            return;
+        }
         await updateUsuario(username, {
-            evento_explorar_estado: 'pendiente', evento_explorar_fase: 'menu',
-            evento_explorar_dificultad: null, evento_explorar_npc: null, evento_explorar_nivel: null,
-            evento_explorar_pcf_usuario: pcfUsuario, evento_explorar_pcf_npc: null,
-            evento_explorar_comandos: null, evento_explorar_opciones: opciones,
+            evento_explorar_estado: 'pendiente',
+            evento_explorar_fase: 'menu',
+            evento_explorar_dificultad: null,
+            evento_explorar_npc: null,
+            evento_explorar_nivel: null,
+            evento_explorar_pcf_usuario: pcfUsuario,
+            evento_explorar_pcf_npc: null,
+            evento_explorar_comandos: null,
+            evento_explorar_opciones: opciones,
             ultima_exploracion: new Date().toISOString(),
-            ultimo_dia_exploracion: getFechaHoy(), dias_sin_explorar: 0
+            ultimo_dia_exploracion: getFechaHoy(),
+            dias_sin_explorar: 0,
         });
         // Log verbose de opciones generadas (debug)
         const _fmtSignBerries = (n) => (n >= 0 ? '+' : '-') + '$' + formatBerries(Math.abs(n));
-        console.log('[EXPLORAR] ' + username + ' | PCF ' + pcfUsuario + ' | F ' + factorF + ' | conq ' + Math.floor(user.conquistador || 0) + ' | max base $' + formatBerries(user.max_base_historica || 0) + ' | delta ' + _fmtSignBerries(user.recompensa_delta || 0));
+        console.log(
+            '[EXPLORAR] ' +
+                username +
+                ' | PCF ' +
+                pcfUsuario +
+                ' | F ' +
+                factorF +
+                ' | conq ' +
+                Math.floor(user.conquistador || 0) +
+                ' | max base $' +
+                formatBerries(user.max_base_historica || 0) +
+                ' | delta ' +
+                _fmtSignBerries(user.recompensa_delta || 0)
+        );
         for (const _b of ['facil', 'medio', 'dificil']) {
             const _op = opciones[_b];
             if (!_op) continue;
             let _res;
             if (_op.victoria) {
-                _res = 'VICTORIA | +' + Math.max(Math.round(_op.recompensa_conq * factorF), 1) + 'c / +$' + formatBerries(redondearBonito(_op.recompensa_berries));
+                _res =
+                    'VICTORIA | +' +
+                    Math.max(Math.round(_op.recompensa_conq * factorF), 1) +
+                    'c / +$' +
+                    formatBerries(redondearBonito(_op.recompensa_berries));
             } else {
-                _res = 'DERROTA | -' + Math.max(Math.round(_op.castigo_conq), 1) + 'c / -$' + formatBerries(redondearBonito(_op.castigo_berries));
+                _res =
+                    'DERROTA | -' +
+                    Math.max(Math.round(_op.castigo_conq), 1) +
+                    'c / -$' +
+                    formatBerries(redondearBonito(_op.castigo_berries));
             }
             let _forz = '';
             if (_op.forzado === 'castigo_seguro') _forz = ' | ⚠️ castigo seguro';
             else if (_op.forzado === 'victoria_forzada') _forz = ' | 🚨 VICTORIA FORZADA';
-            console.log('[EXPLORAR]   ' + _b + ': ' + _op.npc + ' | PCF ' + _op.pcf_npc + ' | prob ' + (_op.prob * 100).toFixed(1) + '% | ' + _res + _forz);
+            console.log(
+                '[EXPLORAR]   ' +
+                    _b +
+                    ': ' +
+                    _op.npc +
+                    ' | PCF ' +
+                    _op.pcf_npc +
+                    ' | prob ' +
+                    (_op.prob * 100).toFixed(1) +
+                    '% | ' +
+                    _res +
+                    _forz
+            );
         }
-        const f = opciones.facil, m = opciones.medio, d = opciones.dificil;
+        const f = opciones.facil,
+            m = opciones.medio,
+            d = opciones.dificil;
         const total = [f, m, d].filter(Boolean).length;
         const plural = total === 3 ? 'tres caminos' : total === 2 ? 'dos caminos' : 'un camino';
         let msg = '🗺️ ¡Zarpás! Se divisan ' + plural + ':';
-        if (f) msg += ' 🟢 !facil ' + formatearProbExplorar(f.prob, esSupObsUser) + ' (+' + Math.max(Math.round(f.recompensa_conq * factorF), 1) + ' Conq / +$' + redondearBonito(f.recompensa_berries).toLocaleString('es-AR') + ')';
-        if (m) msg += ' 🟡 !medio ' + formatearProbExplorar(m.prob, esSupObsUser) + ' (+' + Math.max(Math.round(m.recompensa_conq * factorF), 1) + ' Conq / +$' + redondearBonito(m.recompensa_berries).toLocaleString('es-AR') + ')';
-        if (d) msg += ' 🔴 !dificil ' + formatearProbExplorar(d.prob, esSupObsUser) + ' (+' + Math.max(Math.round(d.recompensa_conq * factorF), 1) + ' Conq / +$' + redondearBonito(d.recompensa_berries).toLocaleString('es-AR') + ')';
+        if (f)
+            msg +=
+                ' 🟢 !facil ' +
+                formatearProbExplorar(f.prob, esSupObsUser) +
+                ' (+' +
+                Math.max(Math.round(f.recompensa_conq * factorF), 1) +
+                ' Conq / +$' +
+                redondearBonito(f.recompensa_berries).toLocaleString('es-AR') +
+                ')';
+        if (m)
+            msg +=
+                ' 🟡 !medio ' +
+                formatearProbExplorar(m.prob, esSupObsUser) +
+                ' (+' +
+                Math.max(Math.round(m.recompensa_conq * factorF), 1) +
+                ' Conq / +$' +
+                redondearBonito(m.recompensa_berries).toLocaleString('es-AR') +
+                ')';
+        if (d)
+            msg +=
+                ' 🔴 !dificil ' +
+                formatearProbExplorar(d.prob, esSupObsUser) +
+                ' (+' +
+                Math.max(Math.round(d.recompensa_conq * factorF), 1) +
+                ' Conq / +$' +
+                redondearBonito(d.recompensa_berries).toLocaleString('es-AR') +
+                ')';
         await sendWhisper(fromUserId, msg);
         return;
     }
@@ -4296,18 +5215,28 @@ async function handleWhisper(event) {
     if (command === '!facil' || command === '!medio' || command === '!dificil') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente' || user.evento_explorar_fase !== 'menu') {
-            await sendWhisper(fromUserId, 'No tenés exploración en esa fase.'); return;
+            await sendWhisper(fromUserId, 'No tenés exploración en esa fase.');
+            return;
         }
         const dif = command.substring(1);
         const o = user.evento_explorar_opciones || {};
         const op = o[dif];
-        if (!op) { await sendWhisper(fromUserId, 'No hay opción ' + dif + '.'); return; }
+        if (!op) {
+            await sendWhisper(fromUserId, 'No hay opción ' + dif + '.');
+            return;
+        }
         const { data: npc } = await supabase.from('npcs').select('*').eq('nombre', op.npc).single();
-        if (!npc) { await sendWhisper(fromUserId, 'Error.'); return; }
+        if (!npc) {
+            await sendWhisper(fromUserId, 'Error.');
+            return;
+        }
         await updateUsuario(username, {
-            evento_explorar_fase: 'avistamiento', evento_explorar_dificultad: dif,
-            evento_explorar_npc: op.npc, evento_explorar_nivel: op.nivel,
-            evento_explorar_pcf_npc: op.pcf_npc, evento_explorar_comandos: 'continuar_retroceder'
+            evento_explorar_fase: 'avistamiento',
+            evento_explorar_dificultad: dif,
+            evento_explorar_npc: op.npc,
+            evento_explorar_nivel: op.nivel,
+            evento_explorar_pcf_npc: op.pcf_npc,
+            evento_explorar_comandos: 'continuar_retroceder',
         });
         await sendWhisper(fromUserId, npc.fase1 + ' ➡️ !continuar o ⬅️ !retroceder');
         return;
@@ -4316,21 +5245,26 @@ async function handleWhisper(event) {
     if (command === '!continuar') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente' || user.evento_explorar_fase !== 'avistamiento') {
-            await sendWhisper(fromUserId, 'No estás en avistamiento.'); return;
+            await sendWhisper(fromUserId, 'No estás en avistamiento.');
+            return;
         }
         await updateUsuario(username, { evento_explorar_fase: 'encuentro', evento_explorar_comandos: 'combatir_retirarse' });
         const { data: npc } = await supabase.from('npcs').select('*').eq('nombre', user.evento_explorar_npc).single();
         const o = user.evento_explorar_opciones || {};
         const op = o[user.evento_explorar_dificultad];
         const esSupObs = await esSupremoObservacion(username);
-        await sendWhisper(fromUserId, formatearProbExplorar(op.prob, esSupObs) + ' ' + npc.fase2 + ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse');
+        await sendWhisper(
+            fromUserId,
+            formatearProbExplorar(op.prob, esSupObs) + ' ' + npc.fase2 + ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse'
+        );
         return;
     }
 
     if (command === '!retroceder') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente' || user.evento_explorar_fase !== 'avistamiento') {
-            await sendWhisper(fromUserId, 'No estás en avistamiento.'); return;
+            await sendWhisper(fromUserId, 'No estás en avistamiento.');
+            return;
         }
         const o = user.evento_explorar_opciones || {};
         const op = o[user.evento_explorar_dificultad];
@@ -4340,9 +5274,15 @@ async function handleWhisper(event) {
         chequearHakiCambio('conquistador', user.conquistador, Math.max((user.conquistador || 0) - castigo, 0) + rachaExpl.bonus);
         await updateUsuario(username, {
             conquistador: Math.max((user.conquistador || 0) - castigo, 0) + rachaExpl.bonus,
-            evento_explorar_estado: null, evento_explorar_fase: null, evento_explorar_dificultad: null,
-            evento_explorar_npc: null, evento_explorar_nivel: null, evento_explorar_pcf_usuario: null,
-            evento_explorar_pcf_npc: null, evento_explorar_comandos: null, evento_explorar_opciones: null
+            evento_explorar_estado: null,
+            evento_explorar_fase: null,
+            evento_explorar_dificultad: null,
+            evento_explorar_npc: null,
+            evento_explorar_nivel: null,
+            evento_explorar_pcf_usuario: null,
+            evento_explorar_pcf_npc: null,
+            evento_explorar_comandos: null,
+            evento_explorar_opciones: null,
         });
         const msg = await getTextoExplorar('retroceder');
         await sendWhisper(fromUserId, msg + ' -' + castigo + ' Conq.' + msgRachaExpl);
@@ -4352,14 +5292,31 @@ async function handleWhisper(event) {
     if (command === '!combatir') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente' || user.evento_explorar_fase !== 'encuentro') {
-            await sendWhisper(fromUserId, 'No estás en encuentro.'); return;
+            await sendWhisper(fromUserId, 'No estás en encuentro.');
+            return;
         }
         const o = user.evento_explorar_opciones || {};
         const op = o[user.evento_explorar_dificultad];
-        if (!op) { await sendWhisper(fromUserId, 'Error.'); return; }
+        if (!op) {
+            await sendWhisper(fromUserId, 'Error.');
+            return;
+        }
         const msgCtx = await getMensajeContextualExplorar(op.victoria, op.escalon, op.margen_key);
         const hakiUExpl = await formatearHakiLog(user);
-        console.log('[EXPLORAR] ' + username + ' vs ' + op.npc + ' | PCF ' + op.pcf_usuario + ' vs ' + op.pcf_npc + ' | Haki U: ' + hakiUExpl + ' | ' + (op.victoria ? 'VICTORIA' : 'DERROTA'));
+        console.log(
+            '[EXPLORAR] ' +
+                username +
+                ' vs ' +
+                op.npc +
+                ' | PCF ' +
+                op.pcf_usuario +
+                ' vs ' +
+                op.pcf_npc +
+                ' | Haki U: ' +
+                hakiUExpl +
+                ' | ' +
+                (op.victoria ? 'VICTORIA' : 'DERROTA')
+        );
         const rachaExpl = await calcularBonusRachaExplorar(user);
         const msgRachaExpl = rachaExpl.yaContado ? '' : ' | 🔥 Racha ' + rachaExpl.racha + 'd: +' + rachaExpl.bonus;
         const factorF = getFactorRango(user.conquistador || 0);
@@ -4372,21 +5329,53 @@ async function handleWhisper(event) {
             await updateUsuario(username, {
                 conquistador: (user.conquistador || 0) + recConqFinal + rachaExpl.bonus,
                 recompensa_delta: (user.recompensa_delta || 0) + recBerriesFinal,
-                evento_explorar_estado: null, evento_explorar_fase: null, evento_explorar_dificultad: null,
-                evento_explorar_npc: null, evento_explorar_nivel: null, evento_explorar_pcf_usuario: null,
-                evento_explorar_pcf_npc: null, evento_explorar_comandos: null, evento_explorar_opciones: null
+                evento_explorar_estado: null,
+                evento_explorar_fase: null,
+                evento_explorar_dificultad: null,
+                evento_explorar_npc: null,
+                evento_explorar_nivel: null,
+                evento_explorar_pcf_usuario: null,
+                evento_explorar_pcf_npc: null,
+                evento_explorar_comandos: null,
+                evento_explorar_opciones: null,
             });
-            await sendWhisper(fromUserId, msgCtx + '🏆 ¡Victoria! Derrotaste a ' + op.npc + '. +' + recConqFinal + ' Conq. +$' + recBerriesFinal.toLocaleString('es-AR') + msgRachaExpl);
+            await sendWhisper(
+                fromUserId,
+                msgCtx +
+                    '🏆 ¡Victoria! Derrotaste a ' +
+                    op.npc +
+                    '. +' +
+                    recConqFinal +
+                    ' Conq. +$' +
+                    recBerriesFinal.toLocaleString('es-AR') +
+                    msgRachaExpl
+            );
         } else {
             chequearHakiCambio('conquistador', user.conquistador, Math.max((user.conquistador || 0) - castConqFinal, 0) + rachaExpl.bonus);
             await updateUsuario(username, {
                 conquistador: Math.max((user.conquistador || 0) - castConqFinal, 0) + rachaExpl.bonus,
                 recompensa_delta: (user.recompensa_delta || 0) - castBerriesFinal,
-                evento_explorar_estado: null, evento_explorar_fase: null, evento_explorar_dificultad: null,
-                evento_explorar_npc: null, evento_explorar_nivel: null, evento_explorar_pcf_usuario: null,
-                evento_explorar_pcf_npc: null, evento_explorar_comandos: null, evento_explorar_opciones: null
+                evento_explorar_estado: null,
+                evento_explorar_fase: null,
+                evento_explorar_dificultad: null,
+                evento_explorar_npc: null,
+                evento_explorar_nivel: null,
+                evento_explorar_pcf_usuario: null,
+                evento_explorar_pcf_npc: null,
+                evento_explorar_comandos: null,
+                evento_explorar_opciones: null,
             });
-            await sendWhisper(fromUserId, msgCtx + '💀 Derrota. ' + op.npc + ' te superó. -' + castConqFinal + ' Conq. -$' + castBerriesFinal.toLocaleString('es-AR') + msgRachaExpl);
+            await sendWhisper(
+                fromUserId,
+                msgCtx +
+                    '💀 Derrota. ' +
+                    op.npc +
+                    ' te superó. -' +
+                    castConqFinal +
+                    ' Conq. -$' +
+                    castBerriesFinal.toLocaleString('es-AR') +
+                    msgRachaExpl
+            );
         }
         return;
     }
@@ -4394,22 +5383,27 @@ async function handleWhisper(event) {
     if (command === '!retirarse') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente' || user.evento_explorar_fase !== 'encuentro') {
-            await sendWhisper(fromUserId, 'No estás en encuentro.'); return;
+            await sendWhisper(fromUserId, 'No estás en encuentro.');
+            return;
         }
         const o = user.evento_explorar_opciones || {};
         const op = o[user.evento_explorar_dificultad];
-        const { data: npcData } = await supabase.from('npcs')
-            .select('texto_huida, huida_sin_penalizacion')
-            .eq('nombre', op.npc).single();
+        const { data: npcData } = await supabase.from('npcs').select('texto_huida, huida_sin_penalizacion').eq('nombre', op.npc).single();
         const tieneHuidaEspecial = npcData && npcData.texto_huida;
         const sinPenalizacion = npcData && npcData.huida_sin_penalizacion;
         const rachaExpl = await calcularBonusRachaExplorar(user);
         const msgRachaExpl = rachaExpl.yaContado ? '' : ' | 🔥 Racha ' + rachaExpl.racha + 'd: +' + rachaExpl.bonus;
         const castigo = sinPenalizacion ? 0 : Math.max(Math.ceil(op.castigo_conq * 0.3), 1);
         const updateData = {
-            evento_explorar_estado: null, evento_explorar_fase: null, evento_explorar_dificultad: null,
-            evento_explorar_npc: null, evento_explorar_nivel: null, evento_explorar_pcf_usuario: null,
-            evento_explorar_pcf_npc: null, evento_explorar_comandos: null, evento_explorar_opciones: null
+            evento_explorar_estado: null,
+            evento_explorar_fase: null,
+            evento_explorar_dificultad: null,
+            evento_explorar_npc: null,
+            evento_explorar_nivel: null,
+            evento_explorar_pcf_usuario: null,
+            evento_explorar_pcf_npc: null,
+            evento_explorar_comandos: null,
+            evento_explorar_opciones: null,
         };
         updateData.conquistador = Math.max((user.conquistador || 0) - castigo, 0) + rachaExpl.bonus;
         chequearHakiCambio('conquistador', user.conquistador, updateData.conquistador);
@@ -4426,7 +5420,8 @@ async function handleWhisper(event) {
     if (command === '!exploracionpendiente') {
         const user = await getUsuario(username);
         if (!user || user.evento_explorar_estado !== 'pendiente') {
-            await sendWhisper(fromUserId, 'No tenés exploración pendiente.'); return;
+            await sendWhisper(fromUserId, 'No tenés exploración pendiente.');
+            return;
         }
         const esSupObs = await esSupremoObservacion(username);
         if (user.evento_explorar_fase === 'menu') {
@@ -4435,38 +5430,58 @@ async function handleWhisper(event) {
             if (o.facil) msg += ' 🟢 !facil';
             if (o.medio) msg += ' 🟡 !medio';
             if (o.dificil) msg += ' 🔴 !dificil';
-            await sendWhisper(fromUserId, msg); return;
+            await sendWhisper(fromUserId, msg);
+            return;
         }
         const { data: npc } = await supabase.from('npcs').select('*').eq('nombre', user.evento_explorar_npc).single();
-        if (!npc) { await sendWhisper(fromUserId, 'Error.'); return; }
+        if (!npc) {
+            await sendWhisper(fromUserId, 'Error.');
+            return;
+        }
         if (user.evento_explorar_fase === 'avistamiento') {
             await sendWhisper(fromUserId, '📍 ' + npc.fase1 + ' ➡️ !continuar o ⬅️ !retroceder');
         } else {
             const o = user.evento_explorar_opciones || {};
             const op = o[user.evento_explorar_dificultad];
-            await sendWhisper(fromUserId, '📍 ' + formatearProbExplorar(op.prob, esSupObs) + ' ' + npc.fase2 + ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse');
+            await sendWhisper(
+                fromUserId,
+                '📍 ' + formatearProbExplorar(op.prob, esSupObs) + ' ' + npc.fase2 + ' ¿Qué harás? — ⚔️ !combatir o 🏃 !retirarse'
+            );
         }
         return;
     }
 
     if (command === '!retar') {
-        if (args.length < 2) { await sendWhisper(fromUserId, 'Uso: !retar @usuario'); return; }
+        if (args.length < 2) {
+            await sendWhisper(fromUserId, 'Uso: !retar @usuario');
+            return;
+        }
         await procesarRetar(username, args[1], fromUserId, true, null);
         return;
     }
-    if (command === '!aceptarduelo') { await procesarAceptarDuelo(username, fromUserId, true, null); return; }
-    if (command === '!rechazarduelo') { await procesarRechazarDuelo(username, fromUserId, true, null); return; }
+    if (command === '!aceptarduelo') {
+        await procesarAceptarDuelo(username, fromUserId, true, null);
+        return;
+    }
+    if (command === '!rechazarduelo') {
+        await procesarRechazarDuelo(username, fromUserId, true, null);
+        return;
+    }
 
     if (command === '!duelopendiente') {
         const user = await getUsuario(username);
         if (!user || user.evento_duelo_estado !== 'pendiente') {
-            await sendWhisper(fromUserId, 'No tenés duelo pendiente.'); return;
+            await sendWhisper(fromUserId, 'No tenés duelo pendiente.');
+            return;
         }
         const retador = user.evento_duelo_retador;
         const retado = user.evento_duelo_retado;
         const otro = retador === username ? retado : retador;
         const otroUser = await getUsuario(otro);
-        if (!otroUser) { await sendWhisper(fromUserId, 'Error.'); return; }
+        if (!otroUser) {
+            await sendWhisper(fromUserId, 'Error.');
+            return;
+        }
         const supArm = await esSupremoArmadura(otro);
         const supObs = await esSupremoObservacion(otro);
         const supConq = await esSupremoConquistador(otro);
@@ -4476,35 +5491,114 @@ async function handleWhisper(event) {
         const fruta = otroUser.fruta || 'Sin fruta';
         const seg = Math.max(0, Math.floor((new Date(user.evento_duelo_expira).getTime() - Date.now()) / 1000));
         const yoReto = retador === username;
-        await sendWhisper(fromUserId, '⚔️ Duelo pendiente (' + (yoReto ? 'retaste' : 'te retaron') + ')\nRetador: ' + retador + '\nRetado: ' + retado + '\nRival: ' + otro + ' | 🛡️ ' + rangoArm.nombre + ' | 👁️ ' + rangoObs.nombre + ' | ⚜️ ' + rangoConq.nombre + ' | 🍎 ' + fruta + ' | 💰 $' + (otroUser.recompensa_publica || 0).toLocaleString('es-AR') + '\nRestante: ' + seg + 's');
+        await sendWhisper(
+            fromUserId,
+            '⚔️ Duelo pendiente (' +
+                (yoReto ? 'retaste' : 'te retaron') +
+                ')\nRetador: ' +
+                retador +
+                '\nRetado: ' +
+                retado +
+                '\nRival: ' +
+                otro +
+                ' | 🛡️ ' +
+                rangoArm.nombre +
+                ' | 👁️ ' +
+                rangoObs.nombre +
+                ' | ⚜️ ' +
+                rangoConq.nombre +
+                ' | 🍎 ' +
+                fruta +
+                ' | 💰 $' +
+                (otroUser.recompensa_publica || 0).toLocaleString('es-AR') +
+                '\nRestante: ' +
+                seg +
+                's'
+        );
         return;
     }
 
     if (command === '!historial' && args[1]) {
         const target = args[1].replace('@', '').toLowerCase();
-        if (target === username) { await sendWhisper(fromUserId, 'No podés compararte con vos mismo.'); return; }
+        if (!NOMBRE_TWITCH.test(target)) {
+            await sendWhisper(fromUserId, 'Nombre de usuario inválido.');
+            return;
+        }
+        if (target === username) {
+            await sendWhisper(fromUserId, 'No podés compararte con vos mismo.');
+            return;
+        }
         const key = 'hist_' + username;
         if (cooldowns[key] && Date.now() - cooldowns[key] < 10000) {
-            await sendWhisper(fromUserId, 'Esperá unos segundos.'); return;
+            await sendWhisper(fromUserId, 'Esperá unos segundos.');
+            return;
         }
         cooldowns[key] = Date.now();
         const h = await getHistorialH2H(username, target);
-        if (h.total === 0) { await sendWhisper(fromUserId, 'Nunca te enfrentaste a @' + target + '.'); return; }
-        const netoTxt = h.neto > 0 ? 'Le ganaste $' + formatBerries(h.neto) : h.neto < 0 ? 'Te ganó $' + formatBerries(Math.abs(h.neto)) : 'Están a mano';
-        await sendWhisper(fromUserId, '📊 vs @' + target + ': ' + h.total + ' duelos (' + h.ganadosA + '/' + h.empates + '/' + h.ganadosB + '). ' + netoTxt + '.');
+        if (h.total === 0) {
+            await sendWhisper(fromUserId, 'Nunca te enfrentaste a @' + target + '.');
+            return;
+        }
+        const netoTxt =
+            h.neto > 0
+                ? 'Le ganaste $' + formatBerries(h.neto)
+                : h.neto < 0
+                ? 'Te ganó $' + formatBerries(Math.abs(h.neto))
+                : 'Están a mano';
+        await sendWhisper(
+            fromUserId,
+            '📊 vs @' + target + ': ' + h.total + ' duelos (' + h.ganadosA + '/' + h.empates + '/' + h.ganadosB + '). ' + netoTxt + '.'
+        );
         return;
     }
 
     // Fallback: susurro con comando desconocido (cooldown 60s por usuario)
     const COMANDOS_SUSURRO_CONOCIDOS = [
-        '!testwhisper', '!ayuda', '!ayudaop', '!ayudachat', '!ayudasusurro', '!basico', '!susurrame',
-        '!actualizacion', '!scan', '!agregarcanal', '!predeploy',
-        '!deploy', '!dep', '!deploylisto', '!deplis', '!perder',
-        '!unir', '!expulsar',
-        '!op', '!observacion', '!canaleson', '!personaje', '!infoop',
-        '!fruta', '!comer', '!rechazar', '!si', '!no', '!pelear', '!huir', '!frutapendiente',
-        '!explorar', '!facil', '!medio', '!dificil', '!continuar', '!retroceder', '!combatir', '!retirarse', '!exploracionpendiente',
-        '!retar', '!aceptarduelo', '!rechazarduelo', '!duelopendiente', '!historial'
+        '!testwhisper',
+        '!ayuda',
+        '!ayudaop',
+        '!ayudachat',
+        '!ayudasusurro',
+        '!basico',
+        '!susurrame',
+        '!actualizacion',
+        '!scan',
+        '!agregarcanal',
+        '!predeploy',
+        '!deploy',
+        '!dep',
+        '!deploylisto',
+        '!deplis',
+        '!perder',
+        '!unir',
+        '!expulsar',
+        '!op',
+        '!observacion',
+        '!canaleson',
+        '!personaje',
+        '!infoop',
+        '!fruta',
+        '!comer',
+        '!rechazar',
+        '!si',
+        '!no',
+        '!pelear',
+        '!huir',
+        '!frutapendiente',
+        '!explorar',
+        '!facil',
+        '!medio',
+        '!dificil',
+        '!continuar',
+        '!retroceder',
+        '!combatir',
+        '!retirarse',
+        '!exploracionpendiente',
+        '!retar',
+        '!aceptarduelo',
+        '!rechazarduelo',
+        '!duelopendiente',
+        '!historial',
     ];
     if (COMANDOS_SUSURRO_CONOCIDOS.includes(command)) return;
     if (!cooldowns['unk_' + username] || Date.now() - cooldowns['unk_' + username] > 60 * 1000) {
@@ -4525,9 +5619,12 @@ async function mostrarObservacion(username, fromUserId) {
     if (v2 && v2.join_actual && v2.canal_actual) {
         canalActivo = v2.canal_actual;
     } else {
-        const { data: filas } = await supabase.from('lurkreg_canal')
-            .select('canal, puntos_actuales').eq('usuario', username)
-            .order('puntos_actuales', { ascending: false }).limit(1);
+        const { data: filas } = await supabase
+            .from('lurkreg_canal')
+            .select('canal, puntos_actuales')
+            .eq('usuario', username)
+            .order('puntos_actuales', { ascending: false })
+            .limit(1);
         if (filas && filas.length > 0) canalActivo = filas[0].canal;
     }
     if (!canalActivo) {
@@ -4536,7 +5633,10 @@ async function mostrarObservacion(username, fromUserId) {
     }
     await inicializarDiaLurkCanal(username, canalActivo);
     const reg = await getLurkRegCanal(username, canalActivo);
-    if (!reg) { await sendWhisper(fromUserId, 'Error.'); return; }
+    if (!reg) {
+        await sendWhisper(fromUserId, 'Error.');
+        return;
+    }
     const supObs = await esSupremoObservacion(username);
     const rango = getRangoObservacion(user.observacion || 0, supObs);
 
@@ -4556,11 +5656,12 @@ async function mostrarObservacion(username, fromUserId) {
     const avistReclamadoHoy = user.ultimo_avist_fecha === getFechaHoy();
     let avistamiento = '❌ no reclamado';
     if (avistReclamadoHoy) {
-        avistamiento = (reg.avist_pendiente > 0) ? '⏳ pendiente (necesitás 10 min en el chat)' : '✅ reclamado';
+        avistamiento = reg.avist_pendiente > 0 ? '⏳ pendiente (necesitás 10 min en el chat)' : '✅ reclamado';
     }
 
     let faltan = '';
-    if (postasActuales < 3) faltan = 'Faltan: ' + (3 - postasActuales) + ' posta' + (postasActuales === 2 ? '' : 's') + ' para completar el día';
+    if (postasActuales < 3)
+        faltan = 'Faltan: ' + (3 - postasActuales) + ' posta' + (postasActuales === 2 ? '' : 's') + ' para completar el día';
     else faltan = '¡Día completo!';
 
     let rachaMsg;
@@ -4576,26 +5677,97 @@ async function mostrarObservacion(username, fromUserId) {
 
     const minutosMostrar = Math.min(minutosActuales, 60);
     const _rangoObs = getRangoObservacion(user.observacion || 0, supObs);
-    console.log('[OBSERVACION] ' + username + ' @ ' + canalActivo + ' | min ' + minutosActuales + ' (postas ' + postasActuales + '/3) | pts_hoy ' + ptsHoy + ' | pend ' + ptsPendientes + ' | racha ' + racha + ' | avist_recl ' + (avistReclamadoHoy ? 'true' : 'false') + ' | rango ' + _rangoObs.nombre + '(' + (user.observacion || 0) + ') | F ' + getFactorRango(user.conquistador || 0));
-    const msg = '📡 Haki de Observación (' + canalActivo + ')\n' +
-        '🚩 Postas hoy: ' + postasActuales + '/3 (' + minutosMostrar + ' min)\n' +
-        '📈 Puntos hoy: +' + ptsHoy + (ptsPendientes > 0 ? ' (+' + ptsPendientes + ' pendiente)' : '') + '\n' +
-        rachaMsg + '\n' +
-        '🔭 Avistamiento: ' + avistamiento + '\n' +
-        '⏳ ' + faltan + '\n' +
-        '👁️ Rango: ' + rango.emoji + ' ' + rango.nombre + ' (' + (user.observacion || 0) + ')';
+    console.log(
+        '[OBSERVACION] ' +
+            username +
+            ' @ ' +
+            canalActivo +
+            ' | min ' +
+            minutosActuales +
+            ' (postas ' +
+            postasActuales +
+            '/3) | pts_hoy ' +
+            ptsHoy +
+            ' | pend ' +
+            ptsPendientes +
+            ' | racha ' +
+            racha +
+            ' | avist_recl ' +
+            (avistReclamadoHoy ? 'true' : 'false') +
+            ' | rango ' +
+            _rangoObs.nombre +
+            '(' +
+            (user.observacion || 0) +
+            ') | F ' +
+            getFactorRango(user.conquistador || 0)
+    );
+    const msg =
+        '📡 Haki de Observación (' +
+        canalActivo +
+        ')\n' +
+        '🚩 Postas hoy: ' +
+        postasActuales +
+        '/3 (' +
+        minutosMostrar +
+        ' min)\n' +
+        '📈 Puntos hoy: +' +
+        ptsHoy +
+        (ptsPendientes > 0 ? ' (+' + ptsPendientes + ' pendiente)' : '') +
+        '\n' +
+        rachaMsg +
+        '\n' +
+        '🔭 Avistamiento: ' +
+        avistamiento +
+        '\n' +
+        '⏳ ' +
+        faltan +
+        '\n' +
+        '👁️ Rango: ' +
+        rango.emoji +
+        ' ' +
+        rango.nombre +
+        ' (' +
+        (user.observacion || 0) +
+        ')';
     await sendWhisper(fromUserId, msg);
 }
 
 // ============================================
 // RETAR
 // ============================================
-async function procesarColiseo(username, canal, channel) {
-    const responder = (msg) => { try { client.say(channel, msg); } catch(e){} };
+// coliseos_hoy se cuenta por día: poner en cero al cambiar la fecha (hora argentina)
+let coliseosReiniciadosFecha = null; // en memoria, para consultar Supabase una vez por día
+async function reiniciarColiseosDelDia() {
+    const hoy = getFechaHoy();
+    if (coliseosReiniciadosFecha === hoy) return;
+    const { data: flag, error } = await supabase.from('bot_config').select('valor').eq('clave', 'coliseos_reset_fecha').maybeSingle();
+    if (error) return;
+    if (!flag || flag.valor !== hoy) {
+        const { error: errReset } = await supabase.from('usuarios').update({ coliseos_hoy: 0 }).gt('coliseos_hoy', 0);
+        if (errReset) {
+            console.error('❌ Error reiniciando coliseos:', errReset.message);
+            return;
+        }
+        await supabase.from('bot_config').upsert({ clave: 'coliseos_reset_fecha', valor: hoy });
+    }
+    coliseosReiniciadosFecha = hoy;
+}
+
+function procesarColiseo(username, canal, channel) {
+    return conTurnoColiseo(() => procesarColiseoEnTurno(username, canal, channel));
+}
+
+async function procesarColiseoEnTurno(username, canal, channel) {
+    const responder = (msg) => {
+        try {
+            client.say(channel, msg);
+        } catch (e) {}
+    };
+    await reiniciarColiseosDelDia();
     const coliseoActual = await getColiseo(canal);
     // Solo consideramos "existe" si está en 'ventana'. Filas con estado viejo ('espera') se ignoran.
-    const coliseoValido = (coliseoActual && coliseoActual.estado === 'ventana') ? coliseoActual : null;
-    const esStreamer = (username === canal);
+    const coliseoValido = coliseoActual && coliseoActual.estado === 'ventana' ? coliseoActual : null;
+    const esStreamer = username === canal;
     const esDueñoGlobal = esDueño(username);
     const puedeAbrir = esStreamer || esDueñoGlobal;
 
@@ -4604,7 +5776,7 @@ async function procesarColiseo(username, canal, channel) {
     // ============================================
     if (coliseoValido) {
         const participantes = coliseoValido.participantes || [];
-        if (participantes.find(p => p.username === username)) {
+        if (participantes.find((p) => p.username === username)) {
             responder('🏟️ @' + username + ' ya estás inscripto.');
             return;
         }
@@ -4616,8 +5788,13 @@ async function procesarColiseo(username, canal, channel) {
         if (!user) return;
         const otroColiseo = await usuarioEnColiseo(username);
         if (otroColiseo && otroColiseo !== canal) {
-            responder('🏟️ @' + username + ' ya estás en un coliseo en otro canal.');
-            return;
+            // La marca puede haber quedado vieja: confirmar que sigue anotado allá.
+            const otro = await getColiseo(otroColiseo);
+            const sigueAnotado = otro && otro.estado === 'ventana' && (otro.participantes || []).some((p) => p.username === username);
+            if (sigueAnotado) {
+                responder('🏟️ @' + username + ' ya estás en un coliseo en otro canal.');
+                return;
+            }
         }
         if (user.evento_duelo_estado === 'pendiente') {
             responder('🏟️ @' + username + ' tenés un duelo pendiente. Resolvelo antes.');
@@ -4648,9 +5825,12 @@ async function procesarColiseo(username, canal, channel) {
         responder('✅ @' + username + ' inscripto.' + avisoCol);
         // Si llegamos al tope, cerrar inmediatamente
         if (participantesNuevos.length >= COLISEO_TOPE_PARTICIPANTES) {
-            client.say(channel, '🔔 ' + COLISEO_TOPE_PARTICIPANTES + '/' + COLISEO_TOPE_PARTICIPANTES + '. El Coliseo cierra la inscripción.');
+            client.say(
+                channel,
+                '🔔 ' + COLISEO_TOPE_PARTICIPANTES + '/' + COLISEO_TOPE_PARTICIPANTES + '. El Coliseo cierra la inscripción.'
+            );
             const coliseoRefreshed = await getColiseo(canal);
-            if (coliseoRefreshed) await cerrarVentanaColiseo(coliseoRefreshed);
+            if (coliseoRefreshed) await resolverVentanaColiseo(coliseoRefreshed);
         }
         return;
     }
@@ -4685,12 +5865,22 @@ async function procesarColiseo(username, canal, channel) {
         estado: 'ventana',
         participantes: [{ username, pcf }],
         ventana_inicio: new Date(ahora).toISOString(),
-        ventana_fin: ventanaFin
+        ventana_fin: ventanaFin,
     });
     await updateUsuario(username, { coliseo_canal: canal });
-    client.say(channel, '🏟️ ¡Se abrieron las puertas del Coliseo! ' + COLISEO_VENTANA_MINUTOS + ' minutos para entrar con !coliseo. Requisito: tener mínimo ' + COLISEO_CONQ_MINIMO + ' de Conq.');
+    client.say(
+        channel,
+        '🏟️ ¡Se abrieron las puertas del Coliseo! ' +
+            COLISEO_VENTANA_MINUTOS +
+            ' minutos para entrar con !coliseo. Requisito: tener mínimo ' +
+            COLISEO_CONQ_MINIMO +
+            ' de Conq.'
+    );
     if (!user.aviso_requisito_mostrado) {
-        client.say(channel, '@' + username + ' ⚠️ Si no usás !explorar (por susurro o chat del bot), no vas a poder hacer duelos ni coliseos en un futuro.');
+        client.say(
+            channel,
+            '@' + username + ' ⚠️ Si no usás !explorar (por susurro o chat del bot), no vas a poder hacer duelos ni coliseos en un futuro.'
+        );
         await updateUsuario(username, { aviso_requisito_mostrado: true });
     }
     return;
@@ -4705,7 +5895,7 @@ async function procesarOp(username, displayName, fromUserId, esSusurro, chatChan
     if (!user) return;
     const ahora = Date.now();
     const ultimoTs = user.ultimo_op_timestamp ? new Date(user.ultimo_op_timestamp).getTime() : 0;
-    const tiempoRestante = (10 * 60 * 1000) - (ahora - ultimoTs);
+    const tiempoRestante = 10 * 60 * 1000 - (ahora - ultimoTs);
     if (tiempoRestante > 0) {
         const min = Math.floor(tiempoRestante / 60000);
         const seg = Math.floor((tiempoRestante % 60000) / 1000);
@@ -4730,8 +5920,10 @@ async function procesarOp(username, displayName, fromUserId, esSusurro, chatChan
         if (usosFaltantes > 0 && ultimoDia !== null) {
             let arm = user.armadura || 0;
             let delta = 0;
-            if (usosAyer === 0 && arm < 20) { delta = -1; arm = Math.max(arm - 1, 0); }
-            else {
+            if (usosAyer === 0 && arm < 20) {
+                delta = -1;
+                arm = Math.max(arm - 1, 0);
+            } else {
                 for (let i = 0; i < usosFaltantes; i++) {
                     const peor = getPeorPenalizacion(arm);
                     delta += peor;
@@ -4751,15 +5943,20 @@ async function procesarOp(username, displayName, fromUserId, esSusurro, chatChan
             user.ultimo_op_fecha = hoy;
         }
     }
-    if ((user.op_usos_hoy || 0) >= 3) { await responder('Límite diario alcanzado.'); return; }
+    if ((user.op_usos_hoy || 0) >= 3) {
+        await responder('Límite diario alcanzado.');
+        return;
+    }
     const armActual = user.armadura || 0;
     const tramo = getTramoOp(armActual);
     const delta = tirarOp(tramo);
     const nuevaArm = Math.max(armActual + delta, 0);
     const nuevosUsos = (user.op_usos_hoy || 0) + 1;
     const updateData = {
-        armadura: nuevaArm, op_usos_hoy: nuevosUsos,
-        ultimo_op_fecha: hoy, ultimo_op_timestamp: new Date().toISOString()
+        armadura: nuevaArm,
+        op_usos_hoy: nuevosUsos,
+        ultimo_op_fecha: hoy,
+        ultimo_op_timestamp: new Date().toISOString(),
     };
     const mensajesExtra = [];
     if (nuevosUsos === 3) {
@@ -4767,7 +5964,7 @@ async function procesarOp(username, displayName, fromUserId, esSusurro, chatChan
         mensajesExtra.push('🔥 Diario: +' + bonusDiario);
         const ultimoDiaRacha = user.ultimo_dia_racha || null;
         let rachaActual = user.racha_ops || 0;
-        rachaActual = (ultimoDiaRacha === getFechaAyer()) ? rachaActual + 1 : 1;
+        rachaActual = ultimoDiaRacha === getFechaAyer() ? rachaActual + 1 : 1;
         const bonusRacha = getBonusRachaOp(rachaActual);
         mensajesExtra.push('🔥 Racha ' + rachaActual + 'd: +' + bonusRacha);
         updateData.armadura = nuevaArm + bonusDiario + bonusRacha;
@@ -4781,7 +5978,8 @@ async function procesarOp(username, displayName, fromUserId, esSusurro, chatChan
     const texto = getTextoResultadoOp(rangoFinal.nombre, delta);
     let respuesta = texto + ' ' + (delta > 0 ? '+' : '') + delta + ' Armadura ' + rangoFinal.emoji;
     if (!esSusurro) respuesta = '@' + displayName + ' ' + respuesta;
-    const rangoNotifArm = (user.armadura_rango_notificado === null || user.armadura_rango_notificado === undefined) ? -1 : user.armadura_rango_notificado;
+    const rangoNotifArm =
+        user.armadura_rango_notificado === null || user.armadura_rango_notificado === undefined ? -1 : user.armadura_rango_notificado;
     if (rangoFinal.idx > rangoNotifArm) {
         const msg = MENSAJES_RANGO_ARMADURA[rangoFinal.nombre];
         if (msg) respuesta += ' | ' + msg;
@@ -4799,38 +5997,62 @@ async function procesarRetar(username, targetRaw, fromUserId, esSusurro, chatCha
         if (esSusurro) await sendWhisper(fromUserId, msg);
         else client.say(chatChannel, '@' + username + ' ' + msg);
     };
-    if (target === username) { await responder('No podés retarte a vos mismo.'); return; }
+    if (target === username) {
+        await responder('No podés retarte a vos mismo.');
+        return;
+    }
     const targetUser = await getUsuario(target, false);
-    if (!targetUser) { await responder('@' + target + ' no existe. Verificá el nombre.'); return; }
+    if (!targetUser) {
+        await responder('@' + target + ' no existe. Verificá el nombre.');
+        return;
+    }
     const user = await getUsuario(username);
     if (!user) return;
     if (user.evento_duelo_estado === 'pendiente') {
         const otro = user.evento_duelo_retador === username ? user.evento_duelo_retado : user.evento_duelo_retador;
-        await responder('Ya tenés un duelo pendiente con @' + otro + '.'); return;
+        await responder('Ya tenés un duelo pendiente con @' + otro + '.');
+        return;
     }
     if (user.evento_explorar_estado === 'pendiente') {
-        await responder('Tenés una exploración pendiente. Resolvela antes.'); return;
+        await responder('Tenés una exploración pendiente. Resolvela antes.');
+        return;
     }
     if (user.ultimo_duelo_timestamp) {
         const diff = Date.now() - new Date(user.ultimo_duelo_timestamp).getTime();
-        if (diff < DUELO_COOLDOWN_MS) { await responder('Esperá ' + Math.ceil((DUELO_COOLDOWN_MS - diff) / 60000) + ' min.'); return; }
+        if (diff < DUELO_COOLDOWN_MS) {
+            await responder('Esperá ' + Math.ceil((DUELO_COOLDOWN_MS - diff) / 60000) + ' min.');
+            return;
+        }
     }
-    if ((await contarDuelosHoy(username)) >= DUELO_LIMITE_DIARIO) { await responder('Ya usaste tus 10 duelos de hoy.'); return; }
-    if ((await contarDuelosHoyEntre(username, target)) >= DUELO_LIMITE_PAREJA) { await responder('Ya se enfrentaron 3 veces hoy.'); return; }
-    if (await fueRechazadoHoy(username, target)) { await responder('@' + target + ' ya te rechazó hoy.'); return; }
-    if (targetUser.evento_duelo_estado === 'pendiente') { await responder('@' + target + ' ya tiene duelo pendiente.'); return; }
+    if ((await contarDuelosHoy(username)) >= DUELO_LIMITE_DIARIO) {
+        await responder('Ya usaste tus 10 duelos de hoy.');
+        return;
+    }
+    if ((await contarDuelosHoyEntre(username, target)) >= DUELO_LIMITE_PAREJA) {
+        await responder('Ya se enfrentaron 3 veces hoy.');
+        return;
+    }
+    if (await fueRechazadoHoy(username, target)) {
+        await responder('@' + target + ' ya te rechazó hoy.');
+        return;
+    }
+    if (targetUser.evento_duelo_estado === 'pendiente') {
+        await responder('@' + target + ' ya tiene duelo pendiente.');
+        return;
+    }
     if (targetUser.evento_explorar_estado === 'pendiente') {
-        await responder('@' + target + ' está en medio de una exploración.'); return;
+        await responder('@' + target + ' está en medio de una exploración.');
+        return;
     }
     const pcfRetador = await calcularPCFUsuario(user);
     const pcfRetado = await calcularPCFUsuario(targetUser);
     const rProb = pcfRetado / pcfRetador;
-    const probRetador = (rProb === 0) ? 1 : (rProb === Infinity || isNaN(rProb) ? 0 : 1 / (1 + Math.pow(rProb, EXP_PROB)));
+    const probRetador = rProb === 0 ? 1 : rProb === Infinity || isNaN(rProb) ? 0 : 1 / (1 + Math.pow(rProb, EXP_PROB));
     if (probRetador < 0.05) {
         await responder('⚔️ No podés retar a @' + target + '. Respetá los rangos.');
         return;
     }
-    if (probRetador > 0.80) {
+    if (probRetador > 0.8) {
         await responder('⚔️ @' + target + ' no es rival para vos. Buscate a alguien de tu nivel, ¿o tenés miedo de perder?');
         return;
     }
@@ -4842,7 +6064,7 @@ async function procesarRetar(username, targetRaw, fromUserId, esSusurro, chatCha
         evento_duelo_retado: target,
         evento_duelo_pcf_retador: pcfRetador,
         evento_duelo_expira: expiraISO,
-        evento_duelo_canal: canalReto
+        evento_duelo_canal: canalReto,
     };
     await updateUsuario(username, evento);
     await updateUsuario(target, evento);
@@ -4854,20 +6076,25 @@ async function procesarRetar(username, targetRaw, fromUserId, esSusurro, chatCha
     if (!esSusurro) {
         client.say(chatChannel, '⚔️ @' + target + ', @' + username + ' te ha retado a un duelo.' + avisoRetador);
     }
-    await notificar(target, targetUser.twitch_user_id, '⚔️ @' + username + ' te ha retado a un duelo. Tenés 2 minutos para responder con !aceptarduelo o !rechazarduelo.');
+    await notificar(
+        target,
+        targetUser.twitch_user_id,
+        '⚔️ @' + username + ' te ha retado a un duelo. Tenés 2 minutos para responder con !aceptarduelo o !rechazarduelo.'
+    );
     if (esSusurro) await sendWhisper(fromUserId, '⚔️ Reto enviado a @' + target + '.' + avisoRetador);
 }
 // Calaveras para evento de fruta (calculadas al momento de mostrar)
 async function getCalaverasEventoFruta(user, frutaData) {
-    const poderFrutaUsuario = (frutaData && frutaData.poder_fruta) ? frutaData.poder_fruta : 0;
-    const nombreSombra = (frutaData && frutaData.sombra) ? frutaData.sombra : null;
+    const poderFrutaUsuario = frutaData && frutaData.poder_fruta ? frutaData.poder_fruta : 0;
+    const nombreSombra = frutaData && frutaData.sombra ? frutaData.sombra : null;
     const supArm = await esSupremoArmadura(user.username);
     const supObs = await esSupremoObservacion(user.username);
     const supConq = await esSupremoConquistador(user.username);
-    const poderUsuario = poderFrutaUsuario
-        + calcularAporteArmadura(user.armadura || 0, supArm)
-        + calcularAporteObservacion(user.observacion || 0, supObs)
-        + calcularAporteConquistador(user.conquistador || 0, supConq);
+    const poderUsuario =
+        poderFrutaUsuario +
+        calcularAporteArmadura(user.armadura || 0, supArm) +
+        calcularAporteObservacion(user.observacion || 0, supObs) +
+        calcularAporteConquistador(user.conquistador || 0, supConq);
     let poderEnemigo = 80;
     if (nombreSombra) {
         const { data: npc } = await supabase.from('npcs').select('pcf_final, pcf_calculado').eq('nombre', nombreSombra).maybeSingle();
@@ -4904,7 +6131,8 @@ async function procesarAceptarDuelo(username, fromUserId, esSusurro, chatChannel
     const retadorUser = await getUsuario(retador);
     const retadoUser = await getUsuario(retado);
     if (!retadorUser || !retadoUser) {
-        await limpiarEventoDuelo(retador); await limpiarEventoDuelo(retado);
+        await limpiarEventoDuelo(retador);
+        await limpiarEventoDuelo(retado);
         if (esSusurro) await sendWhisper(fromUserId, 'Error.');
         return;
     }
@@ -4918,13 +6146,13 @@ async function procesarAceptarDuelo(username, fromUserId, esSusurro, chatChannel
     let conqCambio = 0;
     if (!empate) {
         // Conq según probabilidad del ganador
-        const winnerProb = (ganador === retador) ? probRetador : (1 - probRetador);
+        const winnerProb = ganador === retador ? probRetador : 1 - probRetador;
         if (winnerProb < 0.35) conqCambio = 3;
         else if (winnerProb > 0.65) conqCambio = 1;
         else conqCambio = 2;
-        
+
         const perdedorUser = ganador === retador ? retadoUser : retadorUser;
-        const ganadorEsRetador = (ganador === retador);
+        const ganadorEsRetador = ganador === retador;
         // Recompensas reales con tope delta
         const recRet = await getRecompensaReal(retadorUser);
         const recRetado = await getRecompensaReal(retadoUser);
@@ -4937,35 +6165,39 @@ async function procesarAceptarDuelo(username, fromUserId, esSusurro, chatChannel
             chequearHakiCambio('conquistador', retadoUser.conquistador, Math.max((retadoUser.conquistador || 0) - conqCambio, 0));
             await updateUsuario(retador, {
                 recompensa_delta: (retadorUser.recompensa_delta || 0) + monto,
-                conquistador: (retadorUser.conquistador || 0) + conqCambio
+                conquistador: (retadorUser.conquistador || 0) + conqCambio,
             });
             await updateUsuario(retado, {
                 recompensa_delta: (retadoUser.recompensa_delta || 0) - perdidaReal,
-                conquistador: Math.max((retadoUser.conquistador || 0) - conqCambio, 0)
+                conquistador: Math.max((retadoUser.conquistador || 0) - conqCambio, 0),
             });
         } else {
             chequearHakiCambio('conquistador', retadoUser.conquistador, (retadoUser.conquistador || 0) + conqCambio);
             chequearHakiCambio('conquistador', retadorUser.conquistador, Math.max((retadorUser.conquistador || 0) - conqCambio, 0));
             await updateUsuario(retado, {
                 recompensa_delta: (retadoUser.recompensa_delta || 0) + monto,
-                conquistador: (retadoUser.conquistador || 0) + conqCambio
+                conquistador: (retadoUser.conquistador || 0) + conqCambio,
             });
             await updateUsuario(retador, {
                 recompensa_delta: (retadorUser.recompensa_delta || 0) - perdidaReal,
-                conquistador: Math.max((retadorUser.conquistador || 0) - conqCambio, 0)
+                conquistador: Math.max((retadorUser.conquistador || 0) - conqCambio, 0),
             });
         }
     }
     const situacion = getSituacionDuelo(ganador, empate, retador, retado, probRetador);
     const estadoDuelo = empate ? 'empate' : 'finalizado';
     await crearDuelo({
-        retador, retado, estado: estadoDuelo,
-        pcf_retador: pcfRetador, pcf_retado: pcfRetado,
+        retador,
+        retado,
+        estado: estadoDuelo,
+        pcf_retador: pcfRetador,
+        pcf_retado: pcfRetado,
         prob_retador: parseFloat(probRetador.toFixed(4)),
-        ganador, monto,
+        ganador,
+        monto,
         delta_retador: Math.round(retadorUser.recompensa_delta || 0),
         delta_retado: Math.round(retadoUser.recompensa_delta || 0),
-        canal: 'op_d_bot'
+        canal: 'op_d_bot',
     });
     await limpiarEventoDuelo(retador);
     await limpiarEventoDuelo(retado);
@@ -4974,12 +6206,32 @@ async function procesarAceptarDuelo(username, fromUserId, esSusurro, chatChannel
     await updateUsuario(retado, { ultimo_duelo_timestamp: ahoraISO });
     const hakiRetLog = await formatearHakiLog(retadorUser);
     const hakiRetadoLog = await formatearHakiLog(retadoUser);
-    console.log('[DUELO] ' + retador + ' vs ' + retado + ' | PCF ' + pcfRetador + ' vs ' + pcfRetado + ' | Haki: ' + hakiRetLog + ' vs ' + hakiRetadoLog + ' | ' + (empate ? 'EMPATE' : 'Ganador: ' + ganador) + ' | Monto: ' + monto);
+    console.log(
+        '[DUELO] ' +
+            retador +
+            ' vs ' +
+            retado +
+            ' | PCF ' +
+            pcfRetador +
+            ' vs ' +
+            pcfRetado +
+            ' | Haki: ' +
+            hakiRetLog +
+            ' vs ' +
+            hakiRetadoLog +
+            ' | ' +
+            (empate ? 'EMPATE' : 'Ganador: ' + ganador) +
+            ' | Monto: ' +
+            monto
+    );
     const textoBase = await getTextoDuelo(situacion);
-    const perdedor = empate ? '' : (ganador === retador ? retado : retador);
+    const perdedor = empate ? '' : ganador === retador ? retado : retador;
     let texto = aplicarPlaceholders(textoBase, {
-        retador, retado, ganador: ganador || '', perdedor,
-        monto: monto > 0 ? formatBerries(monto) : '0'
+        retador,
+        retado,
+        ganador: ganador || '',
+        perdedor,
+        monto: monto > 0 ? formatBerries(monto) : '0',
     });
     if (!empate && conqCambio > 0) {
         const conqStr = '+' + conqCambio + ' Conq | ';
@@ -4997,7 +6249,7 @@ async function procesarAceptarDuelo(username, fromUserId, esSusurro, chatChannel
     if (canalDuelo && canalDuelo !== 'op_d_bot') client.say(canalDuelo, texto);
     else client.say('op_d_bot', texto);
     if (avisoRetado && !esSusurro) {
-        const canalAviso = (canalDuelo && canalDuelo !== 'op_d_bot') ? canalDuelo : 'op_d_bot';
+        const canalAviso = canalDuelo && canalDuelo !== 'op_d_bot' ? canalDuelo : 'op_d_bot';
         client.say(canalAviso, '@' + retado + avisoRetado);
     }
     await notificar(retador, retadorUser.twitch_user_id, '⚔️ ' + texto);
@@ -5022,13 +6274,17 @@ async function procesarRechazarDuelo(username, fromUserId, esSusurro, chatChanne
     const retadorUser = await getUsuario(retador);
     const retadoUser = await getUsuario(retado);
     await crearDuelo({
-        retador, retado, estado: 'rechazado',
+        retador,
+        retado,
+        estado: 'rechazado',
         pcf_retador: pcfRetador,
         pcf_retado: retadoUser ? await calcularPCFUsuario(retadoUser) : null,
-        prob_retador: null, ganador: null, monto: 0,
+        prob_retador: null,
+        ganador: null,
+        monto: 0,
         delta_retador: retadorUser ? Math.round(retadorUser.recompensa_delta || 0) : 0,
         delta_retado: retadoUser ? Math.round(retadoUser.recompensa_delta || 0) : 0,
-        canal: 'op_d_bot'
+        canal: 'op_d_bot',
     });
     await limpiarEventoDuelo(retador);
     await limpiarEventoDuelo(retado);
@@ -5049,7 +6305,8 @@ async function procesarRechazarDuelo(username, fromUserId, esSusurro, chatChanne
 // ============================================
 client.on('message', async (channel, tags, message, self) => {
     try {
-        await procesarMensajeChat(channel, tags, message, self);
+        const claves = self || tags['message-type'] === 'whisper' ? [] : clavesDeTurno(tags.username || '', message);
+        await conTurno(claves, () => procesarMensajeChat(channel, tags, message, self));
     } catch (err) {
         console.error('❌ Error en handler de chat:', err);
     }
@@ -5093,7 +6350,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
             return;
         }
         cooldownsOnOff[canal] = Date.now();
-        const nuevoEstado = (command === '!onop');
+        const nuevoEstado = command === '!onop';
         await updateCanal(canal, { bot_activo: nuevoEstado, fecha_ultimo_cambio: new Date().toISOString() });
         if (nuevoEstado) {
             console.log('🟢 ' + username + ' reactivó el bot en ' + canal);
@@ -5118,7 +6375,9 @@ async function procesarMensajeChat(channel, tags, message, self) {
             if (u && u.twitch_user_id !== twitchUserId) {
                 await updateUsuario(username, { twitch_user_id: twitchUserId });
             }
-        } catch (e) { console.error('Error guardando user_id:', e); }
+        } catch (e) {
+            console.error('Error guardando user_id:', e);
+        }
     }
 
     if (command === '!ayudaop' && canal !== 'op_d_bot') {
@@ -5128,7 +6387,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
     // !setepisodio
     if (command === '!setepisodio') {
         const esDueñoGlobal = esDueño(username);
-        const esDueñoCanal = (username === canal);
+        const esDueñoCanal = username === canal;
         const esMod = tags.mod === true || (tags.badges && tags.badges.broadcaster === '1');
         if (!esDueñoGlobal && !esDueñoCanal && !esMod) return;
         const canalDbSetEp = canalDb;
@@ -5157,26 +6416,29 @@ async function procesarMensajeChat(channel, tags, message, self) {
 
     if (usaUsuario && command !== '!pirata' && command !== '!marino') {
         try {
-        // 1. Notificación pendiente del scheduler (evita reaplicar)
-        const userP = await getUsuario(username);
-        if (userP && userP.explorar_penal_pendiente) {
-            const p = userP.explorar_penal_pendiente;
-            let msgPen = '💤 No exploraste por ' + p.dias + ' día(s).';
-            if (p.perdConq > 0) msgPen += ' Perdiste ' + p.perdConq + ' Conq y $' + p.perdBerries.toLocaleString('es-AR') + '.';
-            else msgPen += ' Perdiste $' + p.perdBerries.toLocaleString('es-AR') + '.';
-            client.say(channel, '@' + tags.username + ' ' + msgPen);
-            await updateUsuario(username, { explorar_penal_pendiente: null });
-        } else {
-            // 2. Fallback: chequeo in-line (por si el scheduler no corrió)
-            const penal = await verificarPenalizacionExplorar(username);
-            if (penal) {
-                let msgPen = '💤 No exploraste por ' + penal.dias + ' día(s).';
-                if (penal.perdConq > 0) msgPen += ' Perdiste ' + penal.perdConq + ' Conq y $' + penal.perdBerries.toLocaleString('es-AR') + '.';
-                else msgPen += ' Perdiste $' + penal.perdBerries.toLocaleString('es-AR') + '.';
+            // 1. Notificación pendiente del scheduler (evita reaplicar)
+            const userP = await getUsuario(username);
+            if (userP && userP.explorar_penal_pendiente) {
+                const p = userP.explorar_penal_pendiente;
+                let msgPen = '💤 No exploraste por ' + p.dias + ' día(s).';
+                if (p.perdConq > 0) msgPen += ' Perdiste ' + p.perdConq + ' Conq y $' + p.perdBerries.toLocaleString('es-AR') + '.';
+                else msgPen += ' Perdiste $' + p.perdBerries.toLocaleString('es-AR') + '.';
                 client.say(channel, '@' + tags.username + ' ' + msgPen);
+                await updateUsuario(username, { explorar_penal_pendiente: null });
+            } else {
+                // 2. Fallback: chequeo in-line (por si el scheduler no corrió)
+                const penal = await verificarPenalizacionExplorar(username);
+                if (penal) {
+                    let msgPen = '💤 No exploraste por ' + penal.dias + ' día(s).';
+                    if (penal.perdConq > 0)
+                        msgPen += ' Perdiste ' + penal.perdConq + ' Conq y $' + penal.perdBerries.toLocaleString('es-AR') + '.';
+                    else msgPen += ' Perdiste $' + penal.perdBerries.toLocaleString('es-AR') + '.';
+                    client.say(channel, '@' + tags.username + ' ' + msgPen);
+                }
             }
+        } catch (err) {
+            console.error('Error penal:', err);
         }
-        } catch (err) { console.error('Error penal:', err); }
     }
 
     // Si el usuario perdió una fruta pendiente, avisarle y limpiar la marca.
@@ -5203,7 +6465,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
 
     // En op_d_bot, comandos de susurro funcionan también por chat con @username adelante.
     if (canal === 'op_d_bot' && COMANDOS_SUSURRO_EN_OP_D_BOT.includes(command)) {
-        if (twitchUserId && await usuarioExiste(username)) {
+        if (twitchUserId && (await usuarioExiste(username))) {
             const u = await getUsuario(username);
             if (u && u.twitch_user_id !== twitchUserId) {
                 await updateUsuario(username, { twitch_user_id: twitchUserId });
@@ -5213,7 +6475,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
             const fakeEvent = {
                 from_user_id: twitchUserId,
                 from_user_login: tags.username,
-                whisper: { text: message }
+                whisper: { text: message },
             };
             await handleWhisper(fakeEvent);
         });
@@ -5222,9 +6484,21 @@ async function procesarMensajeChat(channel, tags, message, self) {
 
     // Bloqueo por coliseo activo (solo si la ventana está abierta)
     const COMANDOS_BLOQUEADOS_COLISEO = [
-        '!op', '!fruta', '!comer', '!pelear', '!retar', '!aceptarduelo',
-        '!explorar', '!facil', '!medio', '!dificil', '!continuar', '!retroceder',
-        '!combatir', '!retirarse', '!exploracionpendiente'
+        '!op',
+        '!fruta',
+        '!comer',
+        '!pelear',
+        '!retar',
+        '!aceptarduelo',
+        '!explorar',
+        '!facil',
+        '!medio',
+        '!dificil',
+        '!continuar',
+        '!retroceder',
+        '!combatir',
+        '!retirarse',
+        '!exploracionpendiente',
     ];
     if (COMANDOS_BLOQUEADOS_COLISEO.includes(command)) {
         const userCol = await getUsuario(username);
@@ -5253,7 +6527,10 @@ async function procesarMensajeChat(channel, tags, message, self) {
         }
     }
     if (command === '!personaje' && canal !== 'op_d_bot') {
-        if (!args[1]) { client.say(channel, '@' + tags.username + ' Uso: !personaje <nombre>'); return; }
+        if (!args[1]) {
+            client.say(channel, '@' + tags.username + ' Uso: !personaje <nombre>');
+            return;
+        }
         const nombreCompleto = args.slice(1).join(' ');
         await procesarPersonaje(username, nombreCompleto, twitchUserId, true, channel);
         return;
@@ -5269,26 +6546,71 @@ async function procesarMensajeChat(channel, tags, message, self) {
     }
 
     if (command === '!retar') {
-        if (args.length < 2) { client.say(channel, '@' + tags.username + ' Uso: !retar @usuario'); return; }
+        if (args.length < 2) {
+            client.say(channel, '@' + tags.username + ' Uso: !retar @usuario');
+            return;
+        }
         await procesarRetar(username, args[1], null, false, channel);
         return;
     }
-    if (command === '!aceptarduelo') { await procesarAceptarDuelo(username, null, false, channel); return; }
-    if (command === '!rechazarduelo') { await procesarRechazarDuelo(username, null, false, channel); return; }
+    if (command === '!aceptarduelo') {
+        await procesarAceptarDuelo(username, null, false, channel);
+        return;
+    }
+    if (command === '!rechazarduelo') {
+        await procesarRechazarDuelo(username, null, false, channel);
+        return;
+    }
 
     if (command === '!historial') {
-        if (!args[1]) { client.say(channel, '@' + tags.username + ' Uso: !historial @usuario'); return; }
+        if (!args[1]) {
+            client.say(channel, '@' + tags.username + ' Uso: !historial @usuario');
+            return;
+        }
         const target = args[1].replace('@', '').toLowerCase();
-        if (target === username) { client.say(channel, '@' + tags.username + ' No podés compararte con vos mismo.'); return; }
+        if (!NOMBRE_TWITCH.test(target)) {
+            client.say(channel, '@' + tags.username + ' Nombre de usuario inválido.');
+            return;
+        }
+        if (target === username) {
+            client.say(channel, '@' + tags.username + ' No podés compararte con vos mismo.');
+            return;
+        }
         const key = 'hist_' + username;
         if (cooldowns[key] && Date.now() - cooldowns[key] < 10000) {
-            client.say(channel, '@' + tags.username + ' Esperá unos segundos.'); return;
+            client.say(channel, '@' + tags.username + ' Esperá unos segundos.');
+            return;
         }
         cooldowns[key] = Date.now();
         const h = await getHistorialH2H(username, target);
-        if (h.total === 0) { client.say(channel, '@' + tags.username + ' Nunca te enfrentaste a @' + target + '.'); return; }
-        const netoTxt = h.neto > 0 ? 'Le ganaste $' + formatBerries(h.neto) : h.neto < 0 ? 'Te ganó $' + formatBerries(Math.abs(h.neto)) : 'Están a mano';
-        client.say(channel, '📊 @' + username + ' vs @' + target + ': ' + h.total + ' duelos (' + h.ganadosA + '/' + h.empates + '/' + h.ganadosB + '). ' + netoTxt + '.');
+        if (h.total === 0) {
+            client.say(channel, '@' + tags.username + ' Nunca te enfrentaste a @' + target + '.');
+            return;
+        }
+        const netoTxt =
+            h.neto > 0
+                ? 'Le ganaste $' + formatBerries(h.neto)
+                : h.neto < 0
+                ? 'Te ganó $' + formatBerries(Math.abs(h.neto))
+                : 'Están a mano';
+        client.say(
+            channel,
+            '📊 @' +
+                username +
+                ' vs @' +
+                target +
+                ': ' +
+                h.total +
+                ' duelos (' +
+                h.ganadosA +
+                '/' +
+                h.empates +
+                '/' +
+                h.ganadosB +
+                '). ' +
+                netoTxt +
+                '.'
+        );
         return;
     }
 
@@ -5298,7 +6620,10 @@ async function procesarMensajeChat(channel, tags, message, self) {
     }
 
     if (command === '!infoop') {
-        if (args[1]) { client.say(channel, '@' + tags.username + ' Por susurro, máquina 📩'); return; }
+        if (args[1]) {
+            client.say(channel, '@' + tags.username + ' Por susurro, máquina 📩');
+            return;
+        }
         const infoopKey = 'infoop_' + username;
         if (cooldowns[infoopKey] && Date.now() - cooldowns[infoopKey] < 60000) {
             client.say(channel, '@' + tags.username + ' ⏳ Esperá un ratito crack, cuánto te creés que cambió?');
@@ -5306,7 +6631,10 @@ async function procesarMensajeChat(channel, tags, message, self) {
         }
         cooldowns[infoopKey] = Date.now();
         const user = await getUsuario(username);
-        if (!user) { client.say(channel, '@' + tags.username + ' Error.'); return; }
+        if (!user) {
+            client.say(channel, '@' + tags.username + ' Error.');
+            return;
+        }
         const supArm = await esSupremoArmadura(username);
         const supObs = await esSupremoObservacion(username);
         const supConq = await esSupremoConquistador(username);
@@ -5339,7 +6667,23 @@ async function procesarMensajeChat(channel, tags, message, self) {
         let sufijoRango = '';
         if (rangoRec) sufijoRango = ' | ' + getEmojiRango(rangoRec) + ' ' + getNombreRango(rangoRec);
         const faccionDisplay = await getFaccionDisplay(user, rangoRec);
-        client.say(channel, '@' + username + ' | ' + frutaTexto + ' | 🛡️:' + eArm + ' | 👁️:' + eObs + ' | ⚜️:' + eConq + ' | 💰 $' + recompensaReal.toLocaleString('es-AR') + sufijoRango + faccionDisplay);
+        client.say(
+            channel,
+            '@' +
+                username +
+                ' | ' +
+                frutaTexto +
+                ' | 🛡️:' +
+                eArm +
+                ' | 👁️:' +
+                eObs +
+                ' | ⚜️:' +
+                eConq +
+                ' | 💰 $' +
+                recompensaReal.toLocaleString('es-AR') +
+                sufijoRango +
+                faccionDisplay
+        );
         return;
     }
 
@@ -5398,7 +6742,7 @@ async function procesarMensajeChat(channel, tags, message, self) {
         restar1: { campo: 'armadura', nombre: 'armadura', signo: -1 },
         restar2: { campo: 'observacion', nombre: 'observación', signo: -1 },
         restar3: { campo: 'conquistador', nombre: 'conquistador', signo: -1 },
-        restar4: { campo: 'recompensa_delta', nombre: 'recompensa delta', signo: -1, esBerries: true, permiteNegativo: true }
+        restar4: { campo: 'recompensa_delta', nombre: 'recompensa delta', signo: -1, esBerries: true, permiteNegativo: true },
     };
     const cmdName = command.substring(1);
     if (ADMIN_STATS[cmdName]) {
@@ -5425,7 +6769,10 @@ async function procesarMensajeChat(channel, tags, message, self) {
         const cantFmt = info.esBerries ? '$' + formatBerries(cantidad) : String(cantidad);
         const nuevoFmt = info.esBerries ? '$' + formatBerries(nuevo) : String(nuevo);
         console.log('🔧 Admin: ' + username + ' ' + accion + ' ' + cantidad + ' ' + info.nombre + ' a ' + target);
-        client.say(channel, '@' + tags.username + ' ' + accionMsg + ' ' + cantFmt + ' ' + info.nombre + ' a @' + target + '. Ahora: ' + nuevoFmt);
+        client.say(
+            channel,
+            '@' + tags.username + ' ' + accionMsg + ' ' + cantFmt + ' ' + info.nombre + ' a @' + target + '. Ahora: ' + nuevoFmt
+        );
         return;
     }
     if (command === '!quitarfruta') {
@@ -5439,7 +6786,8 @@ async function procesarMensajeChat(channel, tags, message, self) {
             await supabase.from('frutas').update({ disponible: true }).in('nombre', frutasQuitadas);
         }
         console.log('🔧 Admin: ' + username + ' quitó fruta(s) a ' + target + ': ' + frutasQuitadas.join(', '));
-        client.say(channel, '@' + tags.username + ' Fruta(s) quitada(s) a @' + target + '.'); return;
+        client.say(channel, '@' + tags.username + ' Fruta(s) quitada(s) a @' + target + '.');
+        return;
     }
 }
 
@@ -5447,39 +6795,70 @@ async function procesarMensajeChat(channel, tags, message, self) {
 // INICIALIZACIÓN
 // ============================================
 // ============================================
+// CANALES GUARDADOS EN LA BASE (los de !agregarcanal)
+// ============================================
+function recordarCanal(canal, conLurk) {
+    // Para que tmi.js vuelva a entrar si se reconecta
+    if (!client.opts.channels.some((c) => c.replace('#', '') === canal)) client.opts.channels.push('#' + canal);
+    // op_d_bot y el canal del dueño no cuentan lurk (no son de streamers)
+    if (conLurk && canal !== 'op_d_bot' && canal !== DUEÑO && !CANALES_CON_LURK.includes(canal)) {
+        CANALES_CON_LURK.push(canal);
+    }
+}
+
+async function cargarCanalesGuardados() {
+    for (const c of await getCanales()) {
+        const yaEstaba = client.opts.channels.some((x) => x.replace('#', '') === c.canal);
+        recordarCanal(c.canal, c.lurk_activo);
+        if (yaEstaba) continue;
+        try {
+            await client.join(c.canal);
+        } catch (e) {
+            console.error('❌ No se pudo entrar a ' + c.canal + ':', (e && e.message) || e);
+        }
+        await new Promise((r) => setTimeout(r, 600));
+    }
+    console.log('📡 Canales con lurk: ' + CANALES_CON_LURK.join(', '));
+}
+
+// ============================================
 // ARRANQUE SECUENCIAL (uno tras otro, con pausas)
 // ============================================
 async function secuenciaArranque() {
     try {
         // 1. Estado de mantenimiento
         await cargarEstadoMantenimiento();
-        await new Promise(r => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1500));
 
         // 2. Commit info
         await cargarCommitInfo();
         console.log('📦 Commit info cargado.');
-        await new Promise(r => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1500));
 
         // 3. Estado NPC
         await cargarEstadoNpc();
         console.log('👁️ Estado NPC cargado.');
         programarProximoNpc();
-        await new Promise(r => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1500));
 
         // 4. Supremos
         await actualizarTablaSupremos('armadura');
-        await new Promise(r => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 1000));
         await actualizarTablaSupremos('observacion');
-        await new Promise(r => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 1000));
         await actualizarTablaSupremos('conquistador');
         console.log('🏆 Tabla supremos inicializada.');
-        await new Promise(r => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1500));
 
-        // 5. Scan inicial de chatters
+        // 5. Canales guardados y scan inicial de chatters
+        await cargarCanalesGuardados();
         for (const canal of CANALES_CON_LURK) {
-            try { await escanearChatters(canal); }
-            catch (e) { console.error('Error scan inicial ' + canal + ':', e); }
-            await new Promise(r => setTimeout(r, 1000));
+            try {
+                await escanearChatters(canal);
+            } catch (e) {
+                console.error('Error scan inicial ' + canal + ':', e);
+            }
+            await new Promise((r) => setTimeout(r, 1000));
         }
         programarProximoScan();
 
@@ -5502,7 +6881,7 @@ async function iniciar() {
     try {
         await inicializarTokens();
     } catch (e) {
-        console.error('❌ No se pudieron inicializar tokens, abortando:', e.message);
+        await reportarError('iniciar-tokens', e);
         process.exit(1);
         return;
     }
@@ -5520,10 +6899,16 @@ async function iniciar() {
     console.log('⏰ Timer de refresh de app token activo (cada 24h).');
     console.log('Bot escuchando...');
 }
+
+// Red de seguridad: un error suelto se anota en los logs en vez de apagar el bot.
+process.on('unhandledRejection', (e) => {
+    reportarError('unhandledRejection', e);
+});
+
 iniciar();
 
 // Schedulers periódicos (estos no arrancan con el boot, solo se registran)
-setInterval(ejecutarTimeoutDuelos, 2 * 60 * 1000);
+setInterval(() => conTurno(['duelos'], ejecutarTimeoutDuelos), 2 * 60 * 1000);
 setInterval(lurkChequeoPeriodico, 10 * 60 * 1000);
 setInterval(cerrarBloquesCompletos, 2 * 60 * 1000);
 setInterval(revisarColiseosExpirados, 2 * 60 * 1000);
@@ -5539,5 +6924,7 @@ setInterval(async () => {
                 console.log('🏆 Tabla supremos actualizada: ' + haki);
             }
         }
-    } catch (e) { console.error('Error scheduler supremos:', e); }
+    } catch (e) {
+        console.error('Error scheduler supremos:', e);
+    }
 }, 30 * 1000);
